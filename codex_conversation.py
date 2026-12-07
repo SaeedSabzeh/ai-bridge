@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 
 VIEW = Path(__file__).resolve().parent / "codex-plugin" / "conversation.html"
-NAMES = {"claude": "Claude", "chatgpt": "Codex", "user": "You"}
+NAMES = {"claude": "Claude", "chatgpt": "Codex", "antigravity": "Antigravity", "user": "You"}
 STATUSES = {"queued": "Waiting", "running": "Working", "answered": "Answered",
             "failed": "Failed", "cancelled": "Cancelled"}
 CONTINUITY = {"new": "New session", "resumed": "Resumed session", "recovered": "Recovered in a new session",

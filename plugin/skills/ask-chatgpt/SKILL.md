@@ -1,6 +1,6 @@
 ---
 name: ask-chatgpt
-description: 'Ask ChatGPT (through the local AI Bridge and the ChatGPT/Codex subscription) for a second opinion, ideas, inspiration or a review while Claude does the work, or have it make a picture. ChatGPT can read the project files and run read-only commands such as git diff, so it reviews the real code. Use when the user says "ask ChatGPT", "get a second opinion", "what would ChatGPT think" or "brainstorm with ChatGPT", and when they want an image, photo, illustration, icon or concept art made with ChatGPT (generate_image, on the subscription, no API key). Also use it before drawing any shape, icon, illustration, logo or mockup yourself (SVG, CSS, canvas), to decide whether an AI-generated picture would look better. Also use it without being asked - before a commit or PR with non-trivial logic changes (ask for a bug review of the diff), when a bug is still unfixed after two attempts, before a hard-to-undo decision (data format, architecture, new dependency), and before claiming an experiment or Kaggle result improved. Not for translations (use check-translation-with-chatgpt).'
+description: 'Ask ChatGPT (through the local AI Bridge and the ChatGPT/Codex subscription) for a second opinion, ideas, inspiration or a review while Claude does the work, or have it make a picture. ChatGPT can read the project files and run read-only commands such as git diff, so it reviews the real code. Use when the user says "ask ChatGPT", "get a second opinion", "what would ChatGPT think" or "brainstorm with ChatGPT", and when they want an image, photo, illustration, icon or concept art made with ChatGPT (generate_image, on the subscription, no API key). Also use it before drawing any shape, icon, illustration, logo or mockup yourself (SVG, CSS, canvas), to decide whether an AI-generated picture would look better. Also use it without being asked - before a commit or PR with non-trivial logic changes (ask for a bug review of the diff), when a bug is still unfixed after two attempts, before a hard-to-undo decision (data format, architecture, new dependency), and before claiming an experiment or Kaggle result improved. When ChatGPT''s limit is reached or the user says not to use ChatGPT, use ask-antigravity instead. Not for translations (use check-translation-with-chatgpt).'
 ---
 
 # Ask ChatGPT
@@ -32,7 +32,8 @@ and whether you used it.
    Never include credentials, tokens, `.env` contents, API keys or unrelated personal data.
    The bridge refuses a question that contains an API key or token.
 3. Call the MCP tool `mcp__local-ai-bridge__ask_peer` with `question`, optional `context`, and an
-   optional `topic` label. It waits for the answer (about 15 to 60 seconds; longer when ChatGPT reads
+   optional `topic` label (`to` defaults to ChatGPT; `to: "antigravity"` asks Google Antigravity, see
+   ask-antigravity). It waits for the answer (about 15 to 60 seconds; longer when ChatGPT reads
    many files) and returns it. The workspace defaults to this session's folder; pass `workspace`
    (a full path) when the code lives somewhere else.
    Reuse the returned `task_id` only for follow-ups on that subject.
@@ -45,8 +46,11 @@ and whether you used it.
    disagree and why, then act. A suggested improvement is not a measured one: test it before
    claiming it helped.
 
-If the bridge tools are missing or ChatGPT's limit is reached, say so in one line and continue
-on your own. Fallback CLI (from the bridge folder):
+If the bridge tools are missing, say so in one line and continue on your own.
+**When ChatGPT is unavailable** - `ask_peer` fails with `usage_limit`, or the user says not to use ChatGPT -
+say so in one line and ask Google Antigravity instead with the ask-antigravity skill (`to: "antigravity"`).
+It has no shell, so put the diff and any command output in `context` instead of asking it to run them.
+If Antigravity is unavailable too, continue on your own. Fallback CLI (from the bridge folder):
 `python ai_bridge.py ask --from claude --to chatgpt --topic LABEL --workspace PROJECT_FOLDER --question-file Q.txt --wait 45`
 
 ## Pictures

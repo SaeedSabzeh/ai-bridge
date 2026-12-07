@@ -1,10 +1,11 @@
 # Local AI Bridge
 
-Let **Claude Code** and **ChatGPT** (through the Codex CLI) work together on your computer. One assistant does
-the work and asks the other for a second opinion, a code review, ideas, a translation check or a picture,
-and the answer comes back into the same session.
+Let **Claude Code**, **ChatGPT** (through the Codex CLI) and **Google Antigravity** (through its `agy` CLI) work
+together on your computer. One assistant does the work and asks another for a second opinion, a code review,
+ideas, a translation check or a picture, and the answer comes back into the same session.
 
-Each assistant answers through **its own subscription CLI**, so no API keys and no API billing are involved.
+Each assistant answers through **its own CLI and sign-in** (your Claude and ChatGPT subscriptions, your Google
+account for Antigravity), so no API keys and no API billing are involved.
 The bridge is a single Python script with no third-party dependencies; messages are plain JSON files on disk.
 
 ![Animated: Claude asks ChatGPT (Codex) to review a diff, ChatGPT reads the code and finds a real bug, then Claude reports the fix and ChatGPT confirms it is good to commit.](docs/review-demo.gif)
@@ -13,13 +14,15 @@ The bridge is a single Python script with no third-party dependencies; messages 
 
 ## What it does
 
-- **Second opinions with real context.** The assistant that answers starts in the asker's project folder and
-  can look things up before it replies: read files, run read-only commands such as `git diff`, and (Codex)
-  search the web. It can never edit, create or delete anything.
+- **Second opinions with real context.** The assistant that answers can look things up before it replies: read
+  the project's files, search the code (Claude and Codex), run read-only commands such as `git diff` (Codex) and
+  search the web (Codex and Antigravity). It can never edit, create or delete anything.
 - **Reviews before a commit.** Claude can send a diff to ChatGPT for a bug review, or hold a multi-round
   discussion on a hard design decision. Topics keep their own provider session, with checkpoints for recovery.
 - **Pictures on the ChatGPT subscription.** Claude's `generate_image` has ChatGPT draw an image, and the
   bridge saves it as a new file in the project. It never replaces a file.
+- **Google Antigravity as a third peer.** Claude can also ask Antigravity (Gemini models such as Gemini 4 Neon)
+  through its `agy` CLI on your Google sign-in, read-only, and Antigravity can ask Claude or ChatGPT.
 - **A live view of the conversation.** A Claude Code side panel and a Codex panel show the exchange as it
   happens.
 - **Safety by default.** The peer is read-only, questions that contain an API key or token are refused,
@@ -52,6 +55,8 @@ You can also reach ChatGPT's models with an API key. Each has its place.
 - Python 3.10 or newer
 - [Claude Code](https://code.claude.com) signed in with a Claude subscription, and the
   [Codex CLI](https://github.com/openai/codex) signed in with a ChatGPT subscription
+- Optional: the [Antigravity CLI](https://antigravity.google/docs/install/) (`agy`) signed in with Google, to
+  use Google Antigravity as a third peer
 
 Whatever the peer reads is processed by its provider, under your own account. Keep secrets out of
 project folders you share with it.
@@ -64,8 +69,9 @@ The tests run on Windows with Python 3.10 and 3.12 on every push.
 ## Plugins
 
 The `plugin/` folder is a Claude Code plugin (`chatgpt-bridge`): a **Claude ↔ ChatGPT** side panel
-that shows the conversation live (`/chatgpt` opens it), plus the skills `ask-chatgpt`,
-`discuss-with-chatgpt` and `check-translation-with-chatgpt`. Install it in Claude Code with
+that shows the conversation live, Antigravity included (`/chatgpt` opens it), plus the skills `ask-chatgpt`,
+`discuss-with-chatgpt`, `check-translation-with-chatgpt` and `ask-antigravity` (the ChatGPT skills switch to
+Antigravity when ChatGPT's limit is reached or you ask for it). Install it in Claude Code with
 `/plugin marketplace add <this repository or folder>` then `/plugin install chatgpt-bridge@ai-bridge`.
 The panel finds the bridge from the current folder or the registered user-scope
 `local-ai-bridge` MCP entry. Set `AI_BRIDGE_HOME` to point it to a different bridge folder.
@@ -89,10 +95,13 @@ Run the following commands from the bridge folder.
     python ai_bridge.py doctor
     python ai_bridge.py connect
 
-`doctor` checks that Claude Code (`claude auth login`) and Codex CLI (`codex login`) are installed and signed in.
+`doctor` checks that Claude Code (`claude auth login`) and Codex CLI (`codex login`) are installed and signed in,
+and reports whether the optional Antigravity CLI (`agy`) is installed.
 `connect` registers the bridge as an MCP entry named `local-ai-bridge` in each detected client
 (existing entries are never overwritten). Refresh the client's MCP list to see `ask_peer`, `read_reply`,
 `check_inbox`, `reply_to_peer`, and `save_checkpoint`, plus `generate_image` in Claude Code.
+To add Google Antigravity as well, run `connect --client antigravity` (see
+[Google Antigravity as a third peer](#google-antigravity-as-a-third-peer)).
 
 If a client is not detected, set `claude_path` or `codex_path` in `bridge-config.json`.
 Relative override paths are resolved from the bridge data folder. After moving
@@ -116,19 +125,23 @@ Both print a short record (status, answer, IDs). Add `--full` to see the stored 
 
 ### What the peer can see and do
 
-- **Files:** the peer starts in the workspace folder and can read files there. With MCP the workspace is the
-  folder the asking session runs in; with the CLI pass `--workspace`. So a question can say
-  "review `src/cache.py`" or "run `git diff`" instead of pasting the code. `--context-file` (or `context`)
-  is for what is not on disk: an error message, a log, results.
+- **Files:** the peer can read files in the workspace folder (Codex and Claude start there). With MCP the
+  workspace is the folder the asking session runs in; with the CLI pass `--workspace`. So a question can say
+  "review `src/cache.py`" (or, to Codex, "run `git diff`") instead of pasting the code. `--context-file`
+  (or `context`) is for what is not on disk: an error message, a log, results.
 - **Codex** runs inside its read-only sandbox: it can run commands that read (`git diff`, `git log`, `rg`,
   `type`) and search the web, and any attempt to write is denied by the sandbox.
 - **Claude** gets only its `Read`, `Grep` and `Glob` tools: no shell, no edits, no network.
   Common secret files (`.env`, keys, tokens, `~/.ssh`) are blocked for it.
-- **Limits you should know:** read access is not confined to the workspace. Codex's read-only sandbox can read
-  other folders on the computer, and Claude's block list covers common secret files, not every one. Whatever
-  the peer reads is processed by its provider. Keep secrets out of project folders you share.
+- **Antigravity** can read files in the workspace by their full path and search the web, under its own
+  deny-rule profile: it cannot list folders, search the code or run commands, and it has no edits and no MCP.
+  Give it file paths and paste diffs (see [Google Antigravity as a third peer](#google-antigravity-as-a-third-peer)).
+- **Limits you should know:** for Codex and Claude, read access is not confined to the workspace. Codex's
+  read-only sandbox can read other folders on the computer, and the block lists of Claude and Antigravity cover
+  common secret files, not every one. Whatever the peer reads is processed by its provider. Keep secrets out of
+  project folders you share.
 - To switch all of this off and have the peer answer only from the text you send, set `"peer_tools": false`
-  in `bridge-config.json`. `"web_search": false` turns off only Codex's web search.
+  in `bridge-config.json`. `"web_search": false` turns off only the web search of Codex and Antigravity.
 
 Start a new subject with `--topic "Experiment review"` (or `topic` in MCP).
 The label is for display. New requests without `--task` get a unique task ID,
@@ -169,6 +182,73 @@ or a full path inside it, ending in `.png`, `.jpg`, `.jpeg` or `.webp`. With the
 Or use the MCP `ask_peer` tool in Codex. For manual replies add `--manual`, then the other side runs
 `inbox --for claude` and `reply REQUEST_ID --as claude --answer-file answer.txt`.
 
+## Google Antigravity as a third peer
+
+Claude (or ChatGPT) can ask Google Antigravity, and Antigravity can ask either of them. `ask_peer` takes `to`
+to choose who answers; left out, Claude asks ChatGPT and the others ask Claude. With the CLI:
+
+    python ai_bridge.py ask --from claude --to antigravity --workspace C:\path\to\project --question-file question.txt
+
+**Antigravity answering.** The bridge runs the Antigravity CLI, `agy`, headless on your Google sign-in (no API key):
+
+1. Install it: `irm https://antigravity.google/cli/install.ps1 | iex` (it goes to `%LOCALAPPDATA%\agy\bin`).
+2. Run `agy` once and sign in with Google. `doctor` checks the sign-in with `agy usage`, which makes no model call.
+3. Optionally choose the model: `agy models` lists them, e.g. `"antigravity_model": "gemini-4-neon-high"` in
+   `bridge-config.json` (the effort is part of the name; `antigravity_effort` is for models without one).
+
+`agy` has no read-only switch, cannot skip your MCP servers for one run, and a headless run may default to a mode
+that approves edits. So the bridge runs it with a profile of its own, `data\workers\antigravity-home` (it sets
+`USERPROFILE` and `HOME` for that run; your Google sign-in lives in the system keyring and works there too).
+Two layers in that profile each stopped a file write on their own when tested against agy 1.5.25 in a mode that
+approves edits, where the same prompt without them did write the file:
+
+- **The agent `bridge-adviser`**, whose tool list holds only `read_file`, plus `search_web` when `web_search` is
+  on. Other tools (writing files, the shell, MCP, the browser, scheduling, messages, subagents) do not exist in
+  the run. agy adds `manage_task`, which can only look after background tasks this agent cannot start.
+- **Deny rules** in its `settings.json` for `write_file`, `command`, `mcp`, `execute_url`, `download_url`, reads
+  of common credential files in your real home folder, and reads of secret-looking files in the project
+  (`.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `credentials*`, `*token*.txt`, as for Claude)
+  and of its `.git` folders (a remote URL can hold a token). agy's rules name paths (patterns such as `*.env` were
+  not tested), so the bridge looks for these before every turn, nearest folders first, skipping `node_modules`,
+  virtual environments and caches, and stopping after 50,000 files and folders (the panel says when a project was
+  too big to check whole). Deny rules hold in every mode, and agy checks them against the real path: a read
+  through a junction met its target's rule. Symbolic links were not tested (making one needs admin rights or
+  Developer Mode), so every link in the project is closed too.
+
+**It never starts in your project.** agy loads the `.agents` folder (custom agents, hooks that run commands) and
+`AGENTS.md` of the folder it starts in, or of the repository root when that folder is inside a git repository.
+Tested with agy 1.5.25: started in a project with its own `.agents\agents\bridge-adviser.md`, agy used that agent
+instead of the bridge's, and the project's `.agents\hooks.json` ran its commands. So the bridge starts agy in
+`data\workers\antigravity`, which it makes a git repository of its own (only the three parts git checks, so no
+git program is needed), and agy then does not look in the folders above it. A conversation also keeps the folder
+it started in: resumed from another folder, it still loaded the first folder's `AGENTS.md` and ran its hooks. So
+the bridge records where each conversation started and resumes only those it started in its own folder. Every
+answer is checked: one from a run without the read-only agent, in another permission mode or in another folder
+(or one that does not say where it ran) is discarded.
+
+**What it may read.** One allow rule opens the project folder and everything in it (not a sibling folder such as
+`project-old`), unless the folder is a whole drive or your home folder. agy asks before reading anything else and
+a headless run cannot ask, so the read is refused, and agy then ends the turn without an answer: the request
+fails with `read_outside_project`. Files under the temp folder were readable in tests even without a rule. With
+no project folder (none passed, or a whole drive or home folder), a rule refuses every read, temp files included,
+and Antigravity works from the question: in tests the turn went on after the refusal.
+
+What this means for questions: Antigravity reads files by their full path and searches the web, but it cannot
+list folders, search the code or run `git diff`. Name files inside the project and paste diffs or command output
+in the context. Its MCP config is empty, and your own `agy` settings and MCP servers are never read or changed.
+Conversations it keeps for follow-ups are stored in the bridge's profile folder.
+
+**Antigravity asking.** Register the bridge in Antigravity once (Antigravity must be installed and run once, so
+`%USERPROFILE%\.gemini` exists):
+
+    python ai_bridge.py connect --client antigravity
+
+This adds a `local-ai-bridge` entry to `%USERPROFILE%\.gemini\config\mcp_config.json`, keeps every other entry,
+and never overwrites an existing `local-ai-bridge`. Then reload the MCP servers in Antigravity (agent panel menu →
+MCP Servers → Manage MCP Servers) or restart it. Antigravity may start the bridge outside your project, so tell
+its agent to pass `workspace` (the full path of the project folder); otherwise the peer has no files to read.
+Only Claude can ask for a picture (`generate_image` goes to ChatGPT).
+
 ## Coach each other
 
 Tell either assistant, **“Use peer coaching on this task. Ask the other assistant to challenge your plan, then test its feedback.”**
@@ -185,15 +265,19 @@ Either Claude or Codex can lead. The lead owns edits and verification, and the c
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `timeout_seconds` | 300 | Longest one answer may take (10 to 1800). Raise it if reviews of large changes time out. |
+| `timeout_seconds` | 3600 | Longest one answer may take, in seconds (10 to 14400), counting the sign-in check before it. A reviewer that is still working is left to finish until then. |
 | `peer_tools` | true | Let the peer read files and look things up, read-only. |
-| `web_search` | true | Let Codex search the web. |
+| `web_search` | true | Let Codex and Antigravity search the web. |
 | `codex_model` | `"gpt-6.2-astra"` | Model Codex answers with. `null` uses the Codex CLI's default. |
 | `codex_effort` | `"high"` | Codex reasoning effort. `null` uses the default. |
 | `claude_model` | null | Model Claude answers with. `null` uses the Claude CLI's default. |
 | `claude_effort` | null | Claude reasoning effort, e.g. `"high"`. `null` uses the default. |
 | `codex_windows_sandbox` | null | `"elevated"` or `"unelevated"`. `null` follows your own Codex setting. |
-| `claude_path`, `codex_path` | null | Where a CLI is, if it is not found automatically. |
+| `antigravity_model` | null | Model Antigravity answers with (`agy models` lists them). `null` uses agy's default. |
+| `antigravity_effort` | null | Antigravity reasoning effort: `low`, `medium`, `high`, `xhigh` or `max`, as the model allows. |
+| `claude_path`, `codex_path`, `antigravity_path` | null | Where a CLI is, if it is not found automatically. |
+
+Installations made before the one-hour default keep the `timeout_seconds` they saved (often 300). Raise it in `bridge-config.json` to give long answers time to finish.
 
 The bridge does not load your personal Codex or Claude settings for these answers, so a model you chose
 there is not used unless you also set it here.
@@ -209,12 +293,22 @@ A manual question nobody answers within 24 hours is closed as expired.
 - Calls count against each provider's subscription limits and can fail when a limit is reached.
 - A worker that stops after claiming a request is marked failed when checked. The bridge does not replay a request with an uncertain outcome. Use `cancel REQUEST_ID` for a queued one.
 - At most eight pending automatic requests and eight waiting manual questions, one active CLI call per provider,
-  300 seconds maximum runtime by default.
+  one hour maximum runtime per answer by default (`timeout_seconds`).
 - Worker output is logged to `data/workers.log`.
+- With many sessions open, every panel reads the mailbox when a request changes. A worker waits up to five
+  minutes for its turn to save, so a finished answer is not lost; a quick command gives up after 10 seconds with
+  "Another bridge operation is busy" and can simply be run again.
 - The providers still process submitted text on their servers; keep credentials out of questions.
   The bridge refuses a question or context that contains a recognisable API key, token or private key.
 - If Codex answers "blocked by policy" when it tries to read a file on Windows, set `codex_windows_sandbox`
   to `"unelevated"` in `bridge-config.json`.
+- Antigravity errors: `sign_in_required` means run `agy` once and sign in with Google; `usage_limit` means its
+  quota is used up (`agy usage` shows it); `unsafe_run` means agy did not run with the bridge's read-only agent,
+  permission mode or folder, so the answer was discarded (update the bridge, or check what changed in `agy`);
+  `read_outside_project` means it tried to read a file outside the project folder, which agy refuses and then
+  ends the turn without an answer (name files inside the project, or paste what it needs in the context).
+  When Antigravity says a read was denied, the file looks like a secret, is in a `.git` folder or behind a link,
+  or no project folder was open.
 - A damaged file in `data/requests` is skipped; the other requests keep working.
 
 ## Tests

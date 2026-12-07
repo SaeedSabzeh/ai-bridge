@@ -35,6 +35,20 @@ class PeerSessionsTest(unittest.TestCase):
         Path(self.temp.name, "data", "sessions.json").write_text('{"chatgpt:t": "-x"}', encoding="utf-8")
         self.assertIsNone(self.store.get("chatgpt", "t"))
 
+    def test_a_session_saved_with_its_folder_resumes_only_there(self):
+        session = "0f8e2c4a-1111-4222-8333-944455556666"
+        self.store.set("antigravity", "t", session)  # Saved before the folder was recorded.
+        self.assertIsNone(self.store.get("antigravity", "t", "c:\\bridge\\w"))
+        self.store.set("antigravity", "t", session, "c:\\bridge\\w")
+        self.assertEqual(self.store.get("antigravity", "t", "c:\\bridge\\w"), session)
+        self.assertIsNone(self.store.get("antigravity", "t", "c:\\project"))
+        self.assertIsNone(self.store.get("antigravity", "t"))  # A folder-bound session needs its folder.
+        self.store.set("antigravity", "t", "--evil", "c:\\bridge\\w")
+        self.assertEqual(self.store.get("antigravity", "t", "c:\\bridge\\w"), session)
+        Path(self.temp.name, "data", "sessions.json").write_text(
+            '{"antigravity:t": {"session": "-x", "folder": "w"}}', encoding="utf-8")
+        self.assertIsNone(self.store.get("antigravity", "t", "w"))
+
     def test_corrupt_file_reads_as_empty(self):
         path = Path(self.temp.name, "data", "sessions.json")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,6 +131,23 @@ class PeerSessionsTest(unittest.TestCase):
             ps.command_args("chatgpt", "--resume-evil")
         with self.assertRaises(ValueError):
             ps.command_args("someone")
+
+    def test_agy_args_new_resume_model_and_effort(self):
+        new = ps.command_args("antigravity", model="neon", effort="high")
+        self.assertEqual(new[:7], ["--agent", "bridge-adviser", "--input-format", "stream-json", "--output-format",
+                                   "stream-json", "--disable-slash-commands"])
+        self.assertEqual(new[new.index("--model") + 1], "neon")
+        self.assertEqual(new[new.index("--effort") + 1], "high")
+        resumed = ps.command_args("antigravity", "0f8e2c4a-1111-4222-8333-944455556666", tools=True)
+        self.assertEqual(resumed[-2:], ["--conversation", "0f8e2c4a-1111-4222-8333-944455556666"])
+        for args in (new, resumed, ps.command_args("antigravity", keep=False)):
+            # Read-only comes from the bridge's agy profile; nothing here may widen it.
+            for flag in ("--dangerously-skip-permissions", "--mode", "--sandbox", "--add-dir"):
+                self.assertNotIn(flag, args)
+        self.assertEqual(ps.agy_session({"conversation_id": "0f8e2c4a-1111-4222-8333-944455556666"}),
+                         "0f8e2c4a-1111-4222-8333-944455556666")
+        for bad in ({"conversation_id": "--evil"}, {"conversation_id": ""}, {}, None):
+            self.assertIsNone(ps.agy_session(bad))
 
     def test_parse_session_ids(self):
         out = "\n".join([
