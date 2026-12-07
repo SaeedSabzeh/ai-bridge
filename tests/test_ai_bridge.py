@@ -617,8 +617,9 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
             b.cli_reply('chatgpt', 'Locked down', '', self.base, {**self.config, 'peer_tools': False},
                         sender='claude', workspace=str(project))
         (with_folder, without_folder, locked) = seen
-        self.assertEqual(with_folder[1], project)
-        self.assertIn(str(project), with_folder[2])
+        # The folder's real path: a temp folder can be named in its short 8.3 form (RUNNER~1 on GitHub's runners).
+        self.assertEqual(with_folder[1], project.resolve())
+        self.assertIn(str(project.resolve()), with_folder[2])
         self.assertIn('read-only', with_folder[2])
         self.assertIn('windows.sandbox="elevated"', with_folder[0])
         self.assertIn('web_search="live"', with_folder[0])
