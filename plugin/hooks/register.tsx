@@ -38,7 +38,7 @@ const GRACE_MS = 8000
 const LAUNCH = 'import sys, pathlib, ai_bridge; ai_bridge.launch_worker(pathlib.Path(sys.argv[1]), sys.argv[2])'
 const PANE = 'chatgpt-conversation'
 const TITLE = 'Claude ↔ ChatGPT'
-const NAMES: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', user: 'You' }
+const NAMES: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', antigravity: 'Antigravity', user: 'You' }
 const STEP = 6
 
 const exchanges = atom({ plugin: 'chatgpt-bridge', key: 'exchanges' } as const, [], { shape: 'exchanges-3' })
@@ -151,8 +151,10 @@ async function scan($: EngineInterface) {
   }
   const busy = list.find(item => waiting(item) && !inInbox(item))
   // Only Claude's inbox is something the user can act on here ("answer ChatGPT's questions").
-  const inbox = list.filter(item => inInbox(item) && item.to === 'claude').length
-  $.ui.status(busy ? pending(busy) : inbox ? `Claude has ${inbox === 1 ? 'a question' : `${inbox} questions`} from ChatGPT waiting` : undefined)
+  const asked = list.filter(item => inInbox(item) && item.to === 'claude')
+  const inbox = asked.length
+  const askers = [...new Set(asked.map(item => name(item.from)))].join(' and ')
+  $.ui.status(busy ? pending(busy) : inbox ? `Claude has ${inbox === 1 ? 'a question' : `${inbox} questions`} from ${askers} waiting` : undefined)
   await update($, problem, () => '')
   await update($, exchanges, () => list)
 }
@@ -234,7 +236,7 @@ export const register: Register = on => {
         {!issue && list.length === 0 && (
           <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
             <Text bold>No conversation yet.</Text>
-            <Text dimColor>When Claude asks ChatGPT for an idea, a second opinion or a translation check, it shows up here.</Text>
+            <Text dimColor>When Claude asks ChatGPT or Antigravity for an idea, a second opinion or a translation check, it shows up here.</Text>
           </Box>
         )}
         {visible.map(item => {

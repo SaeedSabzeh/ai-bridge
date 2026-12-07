@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,23 @@ spec = importlib.util.spec_from_file_location('ai_bridge', SCRIPT)
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 REAL_LAUNCH_WORKER = b.launch_worker
+AGY_SESSION = '0f8e2c4a-1111-4222-8333-944455556666'
+
+
+def agy_stream(response='fine', session=AGY_SESSION, status='SUCCESS', agent='bridge-adviser',
+               mode='request-review', steps=(), error=None, cwd=None, init=True):
+    """agy --output-format stream-json output, shaped like agy 1.5.25's (init, step_update..., result).
+    init=False is a turn that never started, such as a resume of a conversation agy does not know."""
+    started = {'model': 'gemini-4-neon-high', 'agent': agent, 'permission_mode': mode, 'tools': ['run_command', 'view_file'],
+               **({'cwd': cwd} if cwd is not None else {})}
+    events = [{'event': 'init', 'conversation_id': session, 'init': started}] if init else []
+    events += [{'event': 'step_update', 'step_update': {'conversation_id': session, 'step_type': 'tool', **step}}
+               for step in steps]
+    result = {'conversation_id': session, 'status': status, 'response': response, 'num_turns': 1}
+    if error:
+        result['error'] = error
+    events.append({'event': 'result', 'result': result})
+    return '\n'.join(json.dumps(event) for event in events) + '\n'
 
 
 class BridgeTest(unittest.TestCase):
@@ -334,7 +352,7 @@ import ai_bridge as bridge
 base, job, missing = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == 'missing'
 bridge.executable_for = lambda *args: ['fixture-claude']
 bridge.auth_status = lambda *args: None
-def reply(command, cwd, timeout, prompt):
+def reply(command, cwd, timeout, prompt, env=None):
     if missing and '--resume' in command:
         return 1, '', 'No conversation found with session ID: fixture-session'
     return 0, json.dumps({'result': 'fixture reply', 'session_id': 'fixture-session'}), ''
@@ -406,19 +424,27 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
         for peer in b.PEERS:
             captured = []
             def process(cmd, cwd, timeout, input_text=None, env=None):
-                captured.append((cmd, input_text))
+                captured.append((cmd, input_text, env))
                 if '--help' in cmd:
                     return (0, '--ignore-user-config', '')
                 if peer == 'claude':
                     return (0, '{"is_error":false,"result":"an answer"}', '')
+                if peer == 'antigravity':
+                    return (0, agy_stream('an answer', cwd=str(cwd)), '')
                 return (0, '{"type":"item.completed","item":{"type":"agent_message","text":"an answer"}}\n', '')
             with patch.object(b, 'executable_for', return_value=['fake']), patch.object(b, 'auth_status'), patch.object(b, 'run_process', side_effect=process):
                 answer = b.cli_reply(peer, 'literal $(bad) & `test`', 'context', self.base, self.config)
             self.assertEqual(answer, 'an answer')
-            cmd, stdin = captured[-1]
+            cmd, stdin, env = captured[-1]
             self.assertNotIn('literal $(bad) & `test`', cmd)
             self.assertIn('literal $(bad) & `test`', stdin)
             self.assertNotIn('--dangerously-skip-permissions', cmd)
+            if peer == 'antigravity':  # Runs with the bridge's own agy profile and read-only agent, never the user's.
+                self.assertEqual(Path(env['USERPROFILE']), b.agy_home(self.base).resolve())
+                self.assertEqual(cmd[cmd.index('--agent') + 1], 'bridge-adviser')
+                self.assertIn('literal $(bad) & `test`', json.loads(stdin)['message']['content'])
+                self.assertNotIn('--mode', cmd)
+                self.assertNotIn('--add-dir', cmd)
             if peer == 'chatgpt':
                 self.assertIn('read-only', cmd)
                 self.assertGreater(cmd.index('--ignore-user-config'), cmd.index('exec'))
@@ -656,22 +682,26 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
 
     def test_config_accepts_model_settings_and_rejects_bad_ones(self):
         path = self.base / 'bridge-config.json'
-        b.atomic_json(path, {**self.config, 'codex_model': 'gpt-example', 'codex_effort': 'high', 'claude_model': 'opus'})
+        b.atomic_json(path, {**self.config, 'codex_model': 'gpt-example', 'codex_effort': 'high', 'claude_model': 'opus',
+                             'antigravity_model': 'neon', 'antigravity_effort': 'high'})
         captured = []
 
         def process(cmd, cwd, timeout, input_text=None, env=None):
             captured.append(cmd)
+            if 'fake-antigravity' in cmd:
+                return (0, agy_stream('ok', cwd=str(cwd)), '')
             return (0, '{"is_error":false,"result":"ok"}', '') if 'fake-claude' in cmd else \
                 (0, '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n', '')
         for peer in b.PEERS:
             with patch.object(b, 'executable_for', return_value=['fake-' + peer]), patch.object(b, 'ready'), \
                     patch.object(b, 'run_process', side_effect=process):
                 b.cli_reply(peer, 'Hello', '', self.base, b.config_for(self.base))
-        claude, codex = captured
+        claude, codex, agy = captured
         self.assertEqual(claude[claude.index('--model') + 1], 'opus')
+        self.assertEqual((agy[agy.index('--model') + 1], agy[agy.index('--effort') + 1]), ('neon', 'high'))
         self.assertEqual(codex[codex.index('--model') + 1], 'gpt-example')
         self.assertIn('model_reasoning_effort="high"', codex)
-        for key, value in (('codex_model', '--oss'), ('claude_effort', 'high; rm'), ('peer_tools', 'yes'),
+        for key, value in (('codex_model', '--oss'), ('claude_effort', 'high; rm'), ('antigravity_model', '--mode=auto'), ('peer_tools', 'yes'),
                            ('timeout_seconds', 5), ('codex_windows_sandbox', 'none')):
             b.atomic_json(path, {**self.config, key: value})
             with self.assertRaises(b.BridgeError):
@@ -831,6 +861,419 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
         self.assertEqual((project / 'pic.png').read_bytes(), b'keep me')
         self.assertTrue(item['answer'].startswith('Saved the image to'))
         self.assertEqual(sorted(path.name for path in project.iterdir()), ['pic-2.png', 'pic.png'])  # No temporary file left.
+
+    def test_ask_peer_chooses_the_peer_with_to(self):
+        for identity, default in (('claude', 'chatgpt'), ('chatgpt', 'claude'), ('antigravity', 'claude')):
+            ask = b.mcp_tools(identity)[0]['inputSchema']
+            others = [peer for peer in b.PEERS if peer != identity]
+            self.assertEqual(ask['properties']['to']['enum'], others)
+            self.assertNotIn('to', ask['required'])
+            self.assertIn('Default: ' + default, ask['properties']['to']['description'])
+            item = b.mcp_call(self.base, identity, 'ask_peer', {'question': 'Default from ' + identity, 'wait_seconds': 10})
+            self.assertEqual(item['recipient'], default, item)
+        item = b.mcp_call(self.base, 'claude', 'ask_peer', {'question': 'Hi', 'to': 'antigravity', 'wait_seconds': 10})
+        self.assertEqual((item['status'], item['recipient']), ('answered', 'antigravity'), item)
+        item = b.mcp_call(self.base, 'antigravity', 'ask_peer', {'question': 'Hi', 'to': 'chatgpt', 'wait_seconds': 10})
+        self.assertEqual((item['status'], item['sender'], item['recipient']), ('answered', 'antigravity', 'chatgpt'), item)
+        self.assertEqual([call[0] for call in self.calls][-2:], ['antigravity', 'chatgpt'])
+        for bad in ('claude', 'user', 'gemini'):  # Never yourself, never someone unknown.
+            with self.subTest(to=bad), self.assertRaises(b.BridgeError):
+                b.mcp_call(self.base, 'claude', 'ask_peer', {'question': 'x', 'to': bad})
+        self.assertIn('generate_image', [tool['name'] for tool in b.mcp_tools('claude')])
+        self.assertNotIn('generate_image', [tool['name'] for tool in b.mcp_tools('antigravity')])
+        with self.assertRaises(b.BridgeError):
+            b.api(self.base, '/api/requests', {'sender': 'antigravity', 'recipient': 'chatgpt', 'kind': 'image',
+                                               'question': 'x', 'save_to': 'a.png', 'workspace': str(self.base)})
+        manual = b.mcp_call(self.base, 'claude', 'ask_peer', {'question': 'For a person', 'to': 'antigravity', 'mode': 'manual'})
+        self.assertEqual(b.mcp_call(self.base, 'antigravity', 'check_inbox', {})['waiting_for_you'], 1)
+        b.mcp_call(self.base, 'antigravity', 'reply_to_peer', {'request_id': manual['id'], 'answer': 'Done'})
+        with patch.dict(os.environ, {'AI_BRIDGE_WORKER': '1'}), self.assertRaises(b.BridgeError):
+            b.mcp_call(self.base, 'antigravity', 'ask_peer', {'question': 'x', 'to': 'claude'})
+
+    def test_agy_profile_denies_writes_commands_and_mcp(self):
+        real_home = self.base / 'real-home'
+        settings = b.agy_settings(self.config, real_home)
+        self.assertEqual(settings['agentMode'], '')  # Unset, a headless run may approve edits.
+        deny = settings['permissions']['deny']
+        for rule in ('write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'download_url(*)',
+                     f"read_file({real_home / '.ssh'})", f"read_file({real_home / '.gemini'})"):
+            self.assertIn(rule, deny)
+        # search_web needs no rule (agy 1.5.25 searched without one), so no URL read is approved in advance.
+        self.assertEqual(settings['permissions']['allow'], [])
+        self.assertNotIn('read_url(*)', deny)
+        # No project folder: every read is refused by a rule (agy 1.5.25 then went on with the turn).
+        self.assertIn('read_file(*)', deny)
+        self.assertIn('read_url(*)', b.agy_settings({**self.config, 'web_search': False}, real_home)['permissions']['deny'])
+        project = real_home / 'code' / 'project'
+        opened = b.agy_settings(self.config, real_home, workspace=project)['permissions']
+        self.assertEqual(opened['allow'], [f'read_file({project})'])
+        self.assertNotIn('read_file(*)', opened['deny'])  # It would outrank the allow rule.
+        for wide in (real_home, real_home.parent, Path(real_home.anchor)):  # Never a whole home folder or drive.
+            with self.subTest(workspace=wide):
+                closed = b.agy_settings(self.config, real_home, workspace=wide)['permissions']
+                self.assertEqual((closed['allow'], 'read_file(*)' in closed['deny']), ([], True))
+        quiet = b.agy_settings({**self.config, 'peer_tools': False}, real_home)['permissions']
+        self.assertEqual(quiet['allow'], [])
+        self.assertIn('read_file(*)', quiet['deny'])
+        with patch.dict(os.environ, {'GEMINI_API_KEY': 'x', 'AGY_ADC_AUTH': 'true', 'USERPROFILE': str(real_home),
+                                     'GOOGLE_APPLICATION_CREDENTIALS': 'sa.json', 'GOOGLE_GENAI_USE_VERTEXAI': 'true'}):
+            env = b.agy_env(self.base, self.config)
+        home = b.agy_home(self.base)
+        self.assertEqual((env['USERPROFILE'], env['HOME'], env['AI_BRIDGE_WORKER']), (str(home.resolve()), str(home.resolve()), '1'))
+        for key in ('GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GENAI_USE_VERTEXAI'):
+            self.assertNotIn(key, env)
+        written = b.read_json(home / '.gemini/antigravity-cli/settings.json')
+        self.assertEqual(written, b.agy_settings(self.config, real_home))
+        self.assertEqual(b.read_json(home / '.gemini/config/mcp_config.json'), {'mcpServers': {}})
+        agent = (home / '.gemini/config/agents/bridge-adviser.md').read_text(encoding='utf-8')
+        self.assertEqual(agent, b.agy_agent(self.config))
+        # agy 1.5.25's own tool names: an agent listing IDE names (view_file, grep_search...) got only read_file.
+        tools = next(line for line in agent.splitlines() if line.startswith('tools:'))
+        self.assertEqual(tools, 'tools: [read_file, search_web]')
+        for config in ({**self.config, 'web_search': False}, {**self.config, 'peer_tools': False}):
+            self.assertIn('tools: [read_file]\n', b.agy_agent(config))
+        for tool in ('write_file', 'edit_file', 'run_command', 'call_mcp_tool', 'schedule', 'send_message', 'invoke_subagent'):
+            self.assertNotIn(tool, agent)
+
+    def test_agy_starts_outside_the_project_and_cannot_read_its_secrets(self):
+        project = self.base.resolve() / 'project'
+        secrets = [project / '.env', project / 'config' / '.env.local', project / 'keys' / 'server.PEM',
+                   project / 'id_ed25519', project / 'api_token.txt', project / 'credentials', project / '.git']
+        for path in (*secrets[:-2], project / 'credentials' / 'aws.json', project / '.git' / 'config',
+                     project / 'notes.txt', project / 'node_modules' / 'pkg' / 'fixture.pem',
+                     project / 'VENV' / 'lib' / 'server.key', project / 'environment.py'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('x', encoding='utf-8')
+        # The project's own agy customizations, which agy would load if it started there.
+        (project / '.agents' / 'agents').mkdir(parents=True)
+        (project / '.agents' / 'hooks.json').write_text('{}', encoding='utf-8')
+        # A link is closed itself and not followed: agy 1.5.25 checked its rules against a junction's real target,
+        # but symbolic links were not tested. (A junction needs no admin rights, so this always runs.)
+        outside = self.base.resolve() / 'outside'
+        outside.mkdir()
+        (outside / '.env').write_text('x', encoding='utf-8')
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(project / 'linked'))
+        else:
+            os.symlink(outside, project / 'linked', target_is_directory=True)
+        secrets.append(project / 'linked')
+        found, partial = b.project_secrets(project)
+        self.assertEqual((sorted(found), partial), (sorted(secrets), False))
+
+        class Unreadable:  # An entry that cannot be checked counts as a link.
+            def is_symlink(self):
+                raise PermissionError('denied')
+        self.assertTrue(b.is_link(Unreadable()))
+        # Nearest first: a big folder cannot hide a shallow secret, and the search says that it stopped.
+        tree = self.base.resolve() / 'tree'
+        for name in [f'a/f{n}' for n in range(40)] + ['a/sub/.env', 'z/.env']:
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text('x', encoding='utf-8')
+        self.assertEqual(b.project_secrets(tree, limit=44), ([tree / 'z' / '.env'], True))
+        self.assertEqual(sorted(b.project_secrets(tree)[0]), [tree / 'a' / 'sub' / '.env', tree / 'z' / '.env'])
+        workdir = (self.base / 'data' / 'workers' / 'antigravity').resolve()
+        captured, events = [], []
+
+        def process(cmd, cwd, timeout, input_text=None, env=None):
+            captured.append((Path(cwd).resolve(), json.loads(input_text)['message']['content']))
+            return (0, agy_stream(cwd=str(cwd)), '')
+        agy = (patch.object(b, 'executable_for', return_value=['agy']), patch.object(b, 'auth_status'))
+        with agy[0], agy[1], patch.object(b, 'run_process', side_effect=process):
+            self.assertEqual(b.cli_reply('antigravity', 'Q', '', self.base, self.config, sender='claude',
+                                         workspace=str(project)), 'fine')
+        cwd, prompt = captured[-1]
+        self.assertEqual(cwd, workdir)  # Never the project, so its .agents folder and AGENTS.md are not loaded.
+        self.assertIn(f"Claude's project folder is {project}; read its files by full path.", prompt)
+        # A repository of its own, made by hand, so agy does not look for .agents in the folders above.
+        self.assertTrue((workdir / '.git' / 'HEAD').read_text(encoding='utf-8').startswith('ref: refs/'))
+        self.assertTrue((workdir / '.git' / 'objects').is_dir() and (workdir / '.git' / 'refs').is_dir())
+        if shutil.which('git'):  # git itself takes it for a repository.
+            top = subprocess.run(['git', '-C', str(workdir), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+            self.assertEqual(Path(top.stdout.strip()).resolve(), workdir, top.stderr)
+        rules = b.read_json(b.agy_home(self.base) / '.gemini/antigravity-cli/settings.json')['permissions']
+        # agy asks before reading outside its folder (a headless run cannot ask): the project gets an allow rule,
+        # and the deny rules, which outrank it (checked with agy 1.5.25), keep its secrets closed.
+        self.assertEqual(rules['allow'], [f'read_file({project})'])
+        deny = rules['deny']
+        for path in secrets:
+            self.assertIn(f'read_file({path})', deny)
+        self.assertNotIn('read_file(*)', deny)
+        self.assertFalse(any(word in rule for rule in deny for word in ('notes.txt', 'node_modules', 'VENV', 'environment.py',
+                                                                        'outside')))
+        # The init event says where agy started: an answer from a run inside the project, or from a run that does
+        # not say where it started (agy 1.5.25 always did), is not used.
+        for where in (str(project), None):
+            with self.subTest(cwd=where):
+                with agy[0], agy[1], patch.object(b, 'run_process', return_value=(0, agy_stream(cwd=where), '')), \
+                        self.assertRaises(b.ReviewError) as caught:
+                    b.cli_reply('antigravity', 'Q', '', self.base, self.config, workspace=str(project))
+                self.assertEqual(caught.exception.code, 'unsafe_run')
+        # A project too big to check whole is checked nearest first, and the panel says so.
+        with agy[0], agy[1], patch.object(b, 'run_process', side_effect=process), patch.object(b, 'SECRET_SCAN_LIMIT', 3):
+            b.cli_reply('antigravity', 'Q', '', self.base, self.config, workspace=str(project),
+                        progress=lambda message, **details: events.append(message))
+        self.assertTrue(any('checked its nearest 3 files and folders' in event for event in events), events)
+        # A whole home folder (or drive) is never opened: no allow rule, and Antigravity is told to work without files.
+        with agy[0], agy[1], patch.object(b, 'run_process', side_effect=process), \
+                patch.dict(os.environ, {'USERPROFILE': str(project)}):
+            b.cli_reply('antigravity', 'Q', '', self.base, self.config, sender='claude', workspace=str(project))
+        self.assertIn('is a whole drive or home folder, so the bridge gives you no files to read and refuses every read',
+                      captured[-1][1])
+        rules = b.read_json(b.agy_home(self.base) / '.gemini/antigravity-cli/settings.json')['permissions']
+        self.assertEqual((rules['allow'], 'read_file(*)' in rules['deny']), ([], True))
+        # Nor searched for secrets, as nothing in it can be read.
+        for path in (project / '.env', project / 'linked'):
+            self.assertNotIn(f'read_file({path})', rules['deny'])
+        # A folder that cannot be made its own repository is not used.
+        broken = self.base / 'broken' / 'data' / 'workers' / 'antigravity'
+        broken.mkdir(parents=True)
+        (broken / '.git').write_text('not a folder', encoding='utf-8')
+        with self.assertRaises(b.ReviewError) as caught:
+            b.agy_workdir(self.base / 'broken')
+        self.assertEqual(caught.exception.code, 'unsafe_run')
+
+    def test_agy_replies_sessions_and_failures(self):
+        events = []
+        progress = lambda message, **details: events.append(message)
+        here = b.agy_workdir(self.base)  # Where agy starts: every init event of agy 1.5.25 names its folder.
+        folder = b.started_in(here)
+        stream = lambda *args, **kwargs: agy_stream(*args, **{'cwd': str(here), **kwargs})
+        agy = (patch.object(b, 'executable_for', return_value=['agy']), patch.object(b, 'auth_status'))
+        steps = ({'step_index': 2, 'state': 'ACTIVE', 'tool_name': 'read_file'},  # One call: ACTIVE, then DONE.
+                 {'step_index': 2, 'state': 'DONE', 'tool_name': 'read_file', 'tool_info': {'name': 'read_file', 'output': '2 lines'}},
+                 # A file that merely mentions a refusal is a lookup, not a refusal.
+                 {'step_index': 3, 'state': 'DONE', 'tool_name': 'read_file', 'tool_info': {'output': 'Permission denied (publickey)'}},
+                 {'step_index': 4, 'state': 'ERROR', 'tool_name': 'read_file',
+                  'tool_info': {'error': {'type': 'TOOL_ERROR', 'message': 'Permission denied for read_file(C:/x/.ssh). '
+                                                                           'Matches user-configured deny rule.'}}})
+        with agy[0], agy[1], patch.object(b, 'run_process', return_value=(0, stream(steps=steps), '')) as process:
+            self.assertEqual(b.cli_reply('antigravity', 'Q', '', self.base, self.config, task_id='topic', progress=progress), 'fine')
+        sent = json.loads(process.call_args.args[3])  # One stream-json message on stdin.
+        self.assertEqual(sent['event'], 'user')
+        self.assertIn('Q', sent['message']['content'])
+        # Saved with the folder it started in: a conversation keeps that folder when resumed (agy 1.5.25).
+        self.assertEqual(b.SessionStore(self.base).get('antigravity', 'topic', folder), AGY_SESSION)
+        self.assertIsNone(b.SessionStore(self.base).get('antigravity', 'topic', b.started_in(self.base)))
+        self.assertTrue(any('ran 2 read-only lookups' in event for event in events), events)
+        self.assertTrue(any('refused 1 action' in event for event in events), events)
+        # Steps without a usable index still count once each.
+        self.assertEqual(len(b.agy_events(stream(steps=({'step_index': None, 'state': 'DONE'},) * 2))[2]), 2)
+        # A saved conversation that agy no longer knows, as agy 1.5.25 reports it (exit 1, no init event):
+        # start fresh once, then remember the new one.
+        gone = agy_stream('', status='ERROR', error=f'conversation "{AGY_SESSION}" not found', init=False)
+        new = '1a2b3c4d-1111-4222-8333-944455556666'
+        with agy[0], agy[1], patch.object(b, 'run_process', side_effect=[
+                (1, gone, f'error: conversation "{AGY_SESSION}" not found'), (0, stream(session=new), '')]) as process:
+            self.assertEqual(b.cli_reply('antigravity', 'Again', '', self.base, self.config, task_id='topic'), 'fine')
+        self.assertEqual(process.call_args_list[0].args[0][-2:], ['--conversation', AGY_SESSION])
+        self.assertNotIn('--conversation', process.call_args_list[1].args[0])
+        self.assertEqual(b.SessionStore(self.base).get('antigravity', 'topic', folder), new)
+        # A turn that started (or names another conversation) is never replayed in a fresh session.
+        for output in (stream('', status='ERROR', error=f'conversation "{new}" not found'),
+                       agy_stream('', status='ERROR', error=f'conversation "{AGY_SESSION}" not found', init=False)):
+            with self.subTest(output=output[:60]), agy[0], agy[1], \
+                    patch.object(b, 'run_process', return_value=(1, output, '')) as process:
+                with self.assertRaises(b.ReviewError) as caught:
+                    b.cli_reply('antigravity', 'Again', '', self.base, self.config, task_id='topic')
+                self.assertEqual((caught.exception.code, process.call_count), ('provider_error', 1))
+        self.assertEqual(b.SessionStore(self.base).get('antigravity', 'topic', folder), new)
+        # The same when agy says so only on stderr, with nothing on stdout.
+        newer = '1a2b3c4d-2222-4222-8333-944455556666'
+        with agy[0], agy[1], patch.object(b, 'run_process', side_effect=[
+                (1, '', f'error: conversation "{new}" not found'), (0, stream(session=newer), '')]) as process:
+            self.assertEqual(b.cli_reply('antigravity', 'Again', '', self.base, self.config, task_id='topic'), 'fine')
+        self.assertEqual(process.call_count, 2)
+        self.assertEqual(b.SessionStore(self.base).get('antigravity', 'topic', folder), newer)
+        # A conversation saved without agy's own folder (before the bridge recorded it, or started elsewhere) is not
+        # resumed: it would bring back the other folder's AGENTS.md and hooks. A fresh one replaces it.
+        b.SessionStore(self.base).set('antigravity', 'old', AGY_SESSION)
+        b.SessionStore(self.base).set('antigravity', 'moved', AGY_SESSION, b.started_in(self.base / 'project'))
+        for task in ('old', 'moved'):
+            with self.subTest(task=task), agy[0], agy[1], \
+                    patch.object(b, 'run_process', return_value=(0, stream(session=new), '')) as process:
+                self.assertEqual(b.cli_reply('antigravity', 'Again', '', self.base, self.config, task_id=task), 'fine')
+                self.assertNotIn('--conversation', process.call_args.args[0])
+                self.assertEqual(b.SessionStore(self.base).get('antigravity', task, folder), new)
+        # Line separators inside a JSON string do not split an event.
+        answer = stream('x').replace('"response": "x"', '"response": "one\u2028two\u0085three"')
+        with agy[0], agy[1], patch.object(b, 'run_process', return_value=(0, answer, '')):
+            self.assertEqual(b.cli_reply('antigravity', 'Q', '', self.base, self.config), 'one\u2028two\u0085three')
+        quota_text = ({'step_index': 2, 'state': 'DONE', 'tool_info': {'output': 'You have reached your usage limit'}},)
+        # agy 1.5.25 when a read no rule allows is refused: no answer, and this on stderr.
+        headless = ('jetski: no output produced - a tool required the "read_file" permission that headless mode cannot '
+                    'prompt for, so it was auto-denied.')
+        try:  # A path that would name agy's folder only when read against the bridge's own current folder.
+            relative = os.path.relpath(here)
+        except ValueError:  # On another drive.
+            relative = 'antigravity'
+        for output, code in (((0, stream(agent=None), ''), 'unsafe_run'),  # Ran without the read-only agent.
+                             ((0, stream(mode='always-proceed'), ''), 'unsafe_run'),
+                             ((0, stream(cwd=None), ''), 'unsafe_run'),  # Does not say where it ran.
+                             ((0, stream(cwd=''), ''), 'unsafe_run'),
+                             ((0, stream(cwd=relative), ''), 'unsafe_run'),
+                             ((0, stream(cwd=str(self.base)), ''), 'unsafe_run'),  # Ran somewhere else.
+                             ((0, stream() + stream(cwd=str(self.base)), ''), 'unsafe_run'),  # Once here, once not.
+                             ((0, stream(init=False), ''), 'unsafe_run'),  # A success that cannot be verified.
+                             ((1, stream('', status='ERROR', agent='default', error='boom'), ''), 'unsafe_run'),
+                             ((1, stream('', status='ERROR', error='authentication required'), 'error: authentication required'), 'sign_in_required'),
+                             ((1, stream('', status='ERROR', error='RESOURCE_EXHAUSTED: quota exceeded'), ''), 'usage_limit'),
+                             # No result event: the error of a JSON event still explains the failure.
+                             ((1, '{"event": "error", "error": {"message": "authentication required"}}\n', ''), 'sign_in_required'),
+                             # ...even with a warning on stderr.
+                             ((1, '{"event": "error", "error": {"message": "RESOURCE_EXHAUSTED: quota exceeded"}}\n',
+                               'warning: slow network'), 'usage_limit'),
+                             ((1, stream('', status='ERROR', error='failed'), 'quota exceeded'), 'usage_limit'),
+                             ((0, stream('', status='CANCELED'), ''), 'provider_error'),
+                             ((0, stream('', status='CANCELED', steps=quota_text), ''), 'provider_error'),
+                             ((0, stream(''), headless), 'read_outside_project'),
+                             ((0, stream('  '), ''), 'empty_answer'),
+                             ((0, 'not json', ''), 'provider_error')):
+            with self.subTest(code=code, output=output[1][-80:]), agy[0], agy[1], \
+                    patch.object(b, 'run_process', return_value=output):
+                with self.assertRaises(b.ReviewError) as caught:
+                    b.cli_reply('antigravity', 'Q', '', self.base, self.config)
+                self.assertEqual(caught.exception.code, code)
+        # A turn that ended without an answer is not kept for follow-ups.
+        with agy[0], agy[1], patch.object(b, 'run_process', return_value=(0, stream(''), headless)), \
+                self.assertRaises(b.ReviewError):
+            b.cli_reply('antigravity', 'Q', '', self.base, self.config, task_id='refused')
+        self.assertIsNone(b.SessionStore(self.base).get('antigravity', 'refused', folder))
+
+    def test_worker_outlasts_a_busy_mailbox(self):
+        # Quick readers give up after 10 seconds; a worker holding a finished answer waits much longer.
+        self.assertEqual(b.Mailbox(self.base, self.config, external_workers=True).lock.timeout, 10)
+        seen = []
+        with patch.object(b.Mailbox, 'work', lambda box, job_id: seen.append(box.lock.timeout)):
+            self.assertEqual(b.main(['--data-dir', str(self.base), 'worker', 'a' * 32]), 0)
+        self.assertEqual(seen, [b.WORKER_LOCK_SECONDS])
+        self.assertGreaterEqual(b.WORKER_LOCK_SECONDS, 120)
+
+    def test_busy_mailbox_never_costs_a_finished_answer(self):
+        box = b.Mailbox(self.base, self.config, external_workers=True)
+        job_id = 'e' * 32
+
+        def store(seconds_ago):
+            started = (b.dt.datetime.now(b.dt.timezone.utc) - b.dt.timedelta(seconds=seconds_ago)).isoformat()
+            b.atomic_json(box.path(job_id), dict(id=job_id, mode='auto', status='running', sender='claude',
+                                                 recipient='antigravity', created_at=started, updated_at=started))
+        # A running turn may finish near its timeout and then wait up to WORKER_LOCK_SECONDS to save the answer.
+        store(self.config['timeout_seconds'] + 90 + b.WORKER_LOCK_SECONDS - 30)
+        self.assertEqual(box.get(job_id)['status'], 'running')
+        store(self.config['timeout_seconds'] + 90 + b.WORKER_LOCK_SECONDS + 30)
+        self.assertEqual(box.get(job_id)['error_code'], 'deadline')
+        # A progress note that cannot get the mailbox is skipped instead of failing the turn.
+        store(0)
+        busy = patch.object(b.FileLock, '__enter__', side_effect=b.BridgeError('Another bridge operation is busy.', 409))
+        with busy:
+            box.progress(job_id, 'Antigravity ran 3 read-only lookups before answering')
+        box.progress(job_id, 'Reply saved soon')
+        self.assertEqual([event['message'] for event in box.get(job_id)['events']], ['Reply saved soon'])
+        # A note waits briefly for a mailbox someone else keeps busy, not the worker's WORKER_LOCK_SECONDS:
+        # the peer's turn lock is held meanwhile.
+        box.lock.timeout = b.WORKER_LOCK_SECONDS
+        holder, taken, done = b.FileLock(box.lock.path), threading.Event(), threading.Event()
+
+        def hold():
+            with holder:
+                taken.set()
+                done.wait(30)
+        thread = threading.Thread(target=hold)
+        thread.start()
+        try:
+            self.assertTrue(taken.wait(10))
+            started = time.monotonic()
+            with patch.object(b, 'PROGRESS_LOCK_SECONDS', 0.3):
+                box.progress(job_id, 'Skipped while busy')
+            self.assertLess(time.monotonic() - started, 5)
+        finally:
+            done.set()
+            thread.join()
+        with box.lock:  # Inside a mailbox operation of its own thread, a note uses the lock already held.
+            box.progress(job_id, 'Noted inside the lock')
+        self.assertEqual([event['message'] for event in box.get(job_id)['events']], ['Reply saved soon', 'Noted inside the lock'])
+
+    def test_agy_sign_in_check_reads_usage(self):
+        signed_in = json.dumps({'conversation_id': '', 'status': 'SUCCESS', 'response': 'Gemini Models\tWeekly Limit Remaining\t100%'})
+        with patch.object(b, 'run_process', return_value=(0, signed_in, '')) as process:
+            self.assertEqual(b.auth_status('antigravity', ['agy'], self.base), 'signed in with Google')
+        self.assertEqual(process.call_args.args[0], ['agy', 'usage', '--json'])
+        for output, code in (((1, json.dumps({'status': 'ERROR', 'error': 'authentication required'}), ''), 'sign_in_required'),
+                             ((1, '', 'error: not signed in'), 'sign_in_required'),
+                             ((1, '', 'x509: certificate signed by unknown authority'), 'auth_check_failed'),
+                             ((1, '', 'process ended by signal 9'), 'auth_check_failed'),
+                             ((0, 'garbage', ''), 'auth_check_failed')):
+            with self.subTest(code=code), patch.object(b, 'run_process', return_value=output):
+                with self.assertRaises(b.ReviewError) as caught:
+                    b.auth_status('antigravity', ['agy'], self.base)
+                self.assertEqual(caught.exception.code, code)
+
+    def test_agy_executable_is_never_a_shim_and_missing_is_optional(self):
+        shim = self.base / 'agy.cmd'
+        shim.write_text('@echo off', encoding='utf-8')
+        with patch.dict(os.environ, {'AI_BRIDGE_AGY': str(shim)}), self.assertRaises(b.ReviewError) as caught:
+            b.agy_executable(self.base, {})
+        self.assertEqual(caught.exception.code, 'cli_missing')
+        exe = self.base / ('agy.exe' if os.name == 'nt' else 'agy')
+        exe.write_bytes(b'')
+        self.assertEqual(b.agy_executable(self.base, {'antigravity_path': exe.name}), [str(exe.resolve())])
+        def find(peer, base, config):
+            if peer == 'antigravity':
+                raise b.ReviewError('cli_missing', 'agy was not found.', 503)
+            return ['fake-' + peer]
+        with patch.object(b, 'executable_for', side_effect=find), patch.object(b, 'auth_status', return_value='ok'), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(b.main(['--data-dir', str(self.base), 'doctor']), 0)
+        self.assertTrue(json.loads(out.getvalue())['providers']['antigravity']['optional'])
+        with patch.object(b, 'connect_antigravity') as connect, patch.object(b, 'executable_for', side_effect=find), \
+                patch.object(b, 'run_process', return_value=(1, '', '')), patch('sys.stdout', new_callable=io.StringIO):
+            b.main(['--data-dir', str(self.base), 'connect'])
+        connect.assert_not_called()  # Only `connect --client antigravity` touches Antigravity's config.
+
+    def test_connect_antigravity_keeps_other_servers_and_never_overwrites(self):
+        folder = self.base / 'gemini' / 'config'
+        path = folder / 'mcp_config.json'
+        with self.assertRaises(b.BridgeError):
+            b.connect_antigravity(self.base, path)  # Antigravity never ran: nothing is created.
+        self.assertFalse(folder.parent.exists())
+        folder.parent.mkdir()
+        b.connect_antigravity(self.base, path)  # Signed in, but no MCP server or agent added yet.
+        self.assertEqual(list(json.loads(path.read_text(encoding='utf-8'))['mcpServers']), ['local-ai-bridge'])
+        path.write_text('', encoding='utf-8')  # A fresh install leaves an empty file.
+        b.connect_antigravity(self.base, path)
+        entry = json.loads(path.read_text(encoding='utf-8'))['mcpServers']['local-ai-bridge']
+        self.assertEqual(entry['command'], sys.executable)
+        self.assertEqual(entry['args'][1:], ['--data-dir', str(self.base), 'mcp', '--identity', 'antigravity'])
+        before = path.read_text(encoding='utf-8')
+        with self.assertRaises(b.BridgeError):
+            b.connect_antigravity(self.base, path)
+        self.assertEqual(path.read_text(encoding='utf-8'), before)
+        path.write_text(json.dumps({'mcpServers': {'other': {'command': 'x'}}, 'extra': 1}), encoding='utf-8')
+        b.connect_antigravity(self.base, path)
+        config = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual((config['extra'], config['mcpServers']['other']), (1, {'command': 'x'}))
+        for broken in ('{not json', '[]', '{"mcpServers": []}', '{"mcpServers": null}'):
+            with self.subTest(broken=broken):
+                path.write_text(broken, encoding='utf-8')
+                with self.assertRaises(b.BridgeError):
+                    b.connect_antigravity(self.base, path)
+                self.assertEqual(path.read_text(encoding='utf-8'), broken)
+        # `connect --client antigravity` (named twice) registers once and touches no other client.
+        with patch.object(b, 'connect_antigravity', return_value='Added') as connect, \
+                patch.object(b, 'run_process') as process, patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(b.main(['--data-dir', str(self.base), 'connect', '--client', 'antigravity',
+                                     '--client', 'antigravity']), 0)
+        connect.assert_called_once()
+        process.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue()), {'antigravity': {'registered': True, 'message': 'Added'}})
+
+    def test_ask_without_to_goes_to_the_default_peer(self):
+        for sender, default in (('claude', 'chatgpt'), ('antigravity', 'claude')):
+            with patch('sys.stdout', new_callable=io.StringIO) as out, patch('sys.stderr', new_callable=io.StringIO):
+                b.main(['--data-dir', str(self.base), 'ask', '--from', sender, '--manual', '--question', 'Hi', '--full'])
+            self.assertEqual(json.loads(out.getvalue())['recipient'], default)
+        with self.assertRaises(b.BridgeError), patch('sys.stderr', new_callable=io.StringIO):
+            b.main(['--data-dir', str(self.base), 'ask', '--from', 'user', '--manual', '--question', 'Hi'])
 
     def test_image_request_rules(self):
         project, runs = self.image_setup()

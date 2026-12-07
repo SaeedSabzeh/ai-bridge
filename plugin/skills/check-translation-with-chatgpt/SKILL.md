@@ -1,6 +1,6 @@
 ---
 name: check-translation-with-chatgpt
-description: 'Have ChatGPT (via the local AI Bridge and the ChatGPT/Codex subscription, no API key) review translated text - Arabic, Persian, English, Italian or any language - so it reads naturally to a native speaker, then apply the good suggestions. Use when the user asks to check, review or improve a translation "with ChatGPT" through the bridge or subscription, and on your own before finishing user-facing text you wrote or changed in Arabic, Persian, Italian or another language the user does not write in themselves. If the user asks to use their OpenAI API key instead, use the translation-review skill.'
+description: 'Have ChatGPT (via the local AI Bridge and the ChatGPT/Codex subscription, no API key) review translated text - Arabic, Persian, English, Italian or any language - so it reads naturally to a native speaker, then apply the good suggestions. Use when the user asks to check, review or improve a translation "with ChatGPT" through the bridge or subscription, and on your own before finishing user-facing text you wrote or changed in Arabic, Persian, Italian or another language the user does not write in themselves. When ChatGPT''s limit is reached or the user asks for Antigravity or Gemini, the same check goes to Google Antigravity (to: antigravity). If the user asks to use their OpenAI API key instead, use the translation-review skill.'
 ---
 
 # Check a translation with ChatGPT
@@ -15,6 +15,9 @@ description: 'Have ChatGPT (via the local AI Bridge and the ChatGPT/Codex subscr
      keep length suitable for buttons; for Persian/Arabic mention RTL and formal vs. casual tone.
    - Ask for the answer as a table: key | current | suggested | short reason, and "OK" when
      the current text is already good.
+   - **ChatGPT unavailable** (`usage_limit`) or the user asks for Antigravity or Gemini: send the same request
+     with `to: "antigravity"` (Google Antigravity, see ask-antigravity). It reads a locale file only by its
+     path, so name the file and the keys, or paste the strings.
 3. `ask_peer` waits and returns the reply. If it says `queued` or `running`, call
    `mcp__local-ai-bridge__read_reply` with the request ID (don't ask again). The user can watch it
    in the **Claude ↔ ChatGPT** panel.

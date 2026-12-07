@@ -1,8 +1,9 @@
-"""Remembered peer sessions: one ongoing ChatGPT (Codex) or Claude session per bridge task.
+"""Remembered peer sessions: one ongoing ChatGPT (Codex), Claude or Antigravity session per bridge task.
 
 The first question on a task starts a saved CLI session; follow-ups on the same task resume it,
 so the peer remembers the whole discussion instead of a short summary of recent exchanges.
-The mapping task -> session ID lives in data/sessions.json. Sessions stay read-only advisers:
+The mapping task -> session ID lives in data/sessions.json (for Antigravity, with the folder the conversation
+started in, as it keeps that folder). Sessions stay read-only advisers:
 they may read files and look things up, and can never edit, create or delete anything.
 """
 from __future__ import annotations
@@ -35,6 +36,11 @@ CLAUDE_READ_TOOLS = "Read,Grep,Glob"
 CLAUDE_DENY = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa*)",
                "Read(**/id_ed25519*)", "Read(**/credentials*)", "Read(**/*token*.txt)", "Read(~/.ssh/**)",
                "Read(~/.aws/**)", "Read(~/.openai_key)", "Read(~/.codex/auth.json)", "Read(~/.claude/.credentials.json)"]
+# Antigravity (agy): the prompt arrives on stdin as one stream-json message and the reply is a stream of
+# JSON events. What agy may do is set by the bridge's own agy profile (the read-only bridge-adviser agent
+# and deny rules, see ai_bridge.agy_env), because agy has no read-only flag. Slash commands stay text.
+AGY_STREAM = ["--agent", "bridge-adviser", "--input-format", "stream-json", "--output-format", "stream-json",
+              "--disable-slash-commands"]
 CLAUDE_TOOLS = ["--tools", CLAUDE_READ_TOOLS, "--allowedTools", CLAUDE_READ_TOOLS, "--settings",
                 json.dumps({"disableAllHooks": True, "permissions": {"deny": CLAUDE_DENY}}), "--max-turns", "40"]
 
@@ -81,6 +87,14 @@ def command_args(peer, session=None, keep=True, *, tools=False, model=None, effo
         if session:
             return [*args, "--resume", session]
         return args if keep else [*args, "--no-session-persistence"]
+    if peer == "antigravity":
+        # agy keeps every conversation; it has no option for a one-off run.
+        args = list(AGY_STREAM)
+        if model:
+            args += ["--model", model]
+        if effort:
+            args += ["--effort", effort]
+        return [*args, "--conversation", session] if session else args
     raise ValueError("Unknown peer.")
 
 
@@ -95,6 +109,12 @@ def codex_session(output):
             thread = event.get("thread_id")
             return thread if isinstance(thread, str) and SESSION_RE.match(thread) else None
     return None
+
+
+def agy_session(result):
+    """The conversation ID from the result event of agy's `--output-format stream-json` output, or None."""
+    session = result.get("conversation_id") if isinstance(result, dict) else None
+    return session if isinstance(session, str) and SESSION_RE.match(session) else None
 
 
 def claude_session(result):
@@ -128,21 +148,26 @@ class SessionStore:
     def _key(peer, task):
         return f"{peer}:{task}" if task and TASK_RE.match(task) else None
 
-    def get(self, peer, task):
+    def get(self, peer, task, folder=None):
+        """The saved session, or None. With `folder`, only a session saved with that same folder (see set)."""
         key = self._key(peer, task)
         if not key:
             return None
         with self.lock:
             session = self._read().get(key)
+        if folder is not None:
+            matches = isinstance(session, dict) and session.get("folder") == str(folder)
+            session = session.get("session") if matches else None
         return session if isinstance(session, str) and SESSION_RE.match(session) else None
 
-    def set(self, peer, task, session):
+    def set(self, peer, task, session, folder=None):
+        """Save the session; with `folder`, also where it started (an Antigravity conversation keeps that folder)."""
         key = self._key(peer, task)
         if not key or not session or not SESSION_RE.match(session):
             return
         with self.lock:
             data = self._read()
-            data[key] = session
+            data[key] = {"session": session, "folder": str(folder)} if folder is not None else session
             self._write(data)
 
     def forget(self, peer, task):
