@@ -1060,6 +1060,11 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
         self.assertTrue(any('refused 1 action' in event for event in events), events)
         # Steps without a usable index still count once each.
         self.assertEqual(len(b.agy_events(stream(steps=({'step_index': None, 'state': 'DONE'},) * 2))[2]), 2)
+        # The sign-in check before the turn gets the turn's own deadline, and its time counts toward it.
+        with agy[0], patch.object(b, 'auth_status') as auth, patch.object(b, 'run_process', return_value=(0, stream(), '')) as process:
+            b.cli_reply('antigravity', 'Q', '', self.base, self.config)
+        self.assertEqual(auth.call_args.args[3], self.config['timeout_seconds'])
+        self.assertTrue(self.config['timeout_seconds'] - 5 <= process.call_args.args[2] <= self.config['timeout_seconds'])
         # A saved conversation that agy no longer knows, as agy 1.5.25 reports it (exit 1, no init event):
         # start fresh once, then remember the new one.
         gone = agy_stream('', status='ERROR', error=f'conversation "{AGY_SESSION}" not found', init=False)
@@ -1208,6 +1213,17 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
                 with self.assertRaises(b.ReviewError) as caught:
                     b.auth_status('antigravity', ['agy'], self.base)
                 self.assertEqual(caught.exception.code, code)
+        # A check that does not answer in time says so, with the limit it had: before a turn, the turn's deadline.
+        late = b.ReviewError('timeout', 'The reviewer did not finish within 30 seconds and was stopped.', 504,
+                             'CLI deadline: 30 seconds.')
+        for limit, said in ((None, '30 seconds'), (1800, '30 minutes')):
+            with self.subTest(limit=limit), patch.object(b, 'run_process', side_effect=late) as process:
+                with self.assertRaises(b.ReviewError) as caught:
+                    b.auth_status('antigravity', ['agy'], self.base, limit)
+                self.assertEqual(process.call_args.args[2], limit or 30)
+                self.assertEqual(caught.exception.code, 'auth_check_failed')
+                self.assertIn(f'sign-in check (agy usage --json) did not answer within {said}, so the question was not sent',
+                              str(caught.exception))
 
     def test_agy_executable_is_never_a_shim_and_missing_is_optional(self):
         shim = self.base / 'agy.cmd'

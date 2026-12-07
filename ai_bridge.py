@@ -608,6 +608,10 @@ def executable_for(peer, base, config):
     raise ReviewError("cli_missing", f"{name} CLI was not found. {hint}", 503)
 
 
+def span(seconds):
+    return f"{seconds} seconds" if seconds < 120 else f"{round(seconds / 60)} minutes"
+
+
 def run_process(command, cwd, timeout, input_text=None, env=None):
     kwargs = {"cwd": str(cwd), "stdin": subprocess.PIPE, "stdout": subprocess.PIPE,
               "stderr": subprocess.PIPE, "env": env or clean_env()}
@@ -636,20 +640,31 @@ def run_process(command, cwd, timeout, input_text=None, env=None):
             os.killpg(process.pid, signal.SIGKILL)
         process.kill()
         process.communicate()
-        span = f"{timeout} seconds" if timeout < 120 else f"{round(timeout / 60)} minutes"
         advice = " Raise timeout_seconds in bridge-config.json if answers need longer." if timeout < MAX_TIMEOUT else ""
-        raise ReviewError("timeout", f"The reviewer did not finish within {span} and was stopped.{advice}", 504,
+        raise ReviewError("timeout", f"The reviewer did not finish within {span(timeout)} and was stopped.{advice}", 504,
                           f"CLI deadline: {timeout} seconds.")
     if len(output) + len(error) > MAX_OUTPUT:
         raise BridgeError("CLI output exceeded the size limit.", 502)
     return process.returncode, output.decode("utf-8", "replace"), error.decode("utf-8", "replace")
 
 
-def auth_status(peer, command, cwd):
+def auth_status(peer, command, cwd, timeout=None):
+    """Whether the CLI is signed in with its subscription. Before a turn, `timeout` is the turn's own deadline:
+    agy usage took 7 to 12 seconds on a busy machine, and once more than 30."""
+    # `agy usage` reads the account's quota: it answers only when signed in and makes no model call.
+    # API keys and other sign-ins are removed from the environment, so this is the Google sign-in.
+    args = ["usage", "--json"] if peer == "antigravity" else ["auth", "status"] if peer == "claude" else ["login", "status"]
+    limit = timeout or (30 if peer == "antigravity" else 15)
+    try:
+        rc, out, err = run_process(command + args, cwd, limit)
+    except ReviewError as exc:
+        if exc.code != "timeout":
+            raise
+        check = " ".join([{"antigravity": "agy", "claude": "claude"}.get(peer, "codex"), *args])
+        raise ReviewError("auth_check_failed", f"{LABELS.get(peer, peer)}'s sign-in check ({check}) did not answer within "
+                          f"{span(limit)}, so the question was not sent. Run {check} to see whether it works.", 503,
+                          exc.detail) from exc
     if peer == "antigravity":
-        # `agy usage` reads the account's quota: it answers only when signed in and makes no model call.
-        # API keys and other sign-ins are removed from the environment, so this is the Google sign-in.
-        rc, out, err = run_process(command + ["usage", "--json"], cwd, 30)
         try:
             info = json.loads(out)
         except ValueError:
@@ -663,8 +678,6 @@ def auth_status(peer, command, cwd):
             raise ReviewError("auth_check_failed", "Antigravity sign-in could not be checked. Run agy usage.", 503,
                               str(message)[:1000])
         return "signed in with Google"
-    args = ["auth", "status"] if peer == "claude" else ["login", "status"]
-    rc, out, err = run_process(command + args, cwd, 15)
     if peer == "claude":
         try:
             info = json.loads(out)
@@ -717,11 +730,11 @@ IMAGE_RULES = (
 )
 
 
-def ready(peer, command, workdir, base):
+def ready(peer, command, workdir, base, timeout=None):
     """Before every turn, confirm the CLI is signed in with the subscription (never an API key).
     That check is not remembered: a login can change between two questions. Only the Codex version
     check is remembered, per executable, since it cannot change until the CLI itself is updated."""
-    auth_status(peer, command, workdir)
+    auth_status(peer, command, workdir, timeout)
     if peer != "chatgpt":
         return
     path, key = Path(base) / "data" / "cli-checks.json", None
@@ -751,7 +764,10 @@ def cli_reply(peer, question, context, base, config, task_id=None, sender=None, 
     command = executable_for(peer, base, config)
     workdir = agy_workdir(base) if peer == "antigravity" else Path(base) / "data" / "workers" / peer
     workdir.mkdir(parents=True, exist_ok=True)
-    ready(peer, command, workdir, base)
+    began = time.monotonic()
+    ready(peer, command, workdir, base, config["timeout_seconds"])
+    # The sign-in check counts toward the turn's deadline, so a whole turn keeps to timeout_seconds.
+    config = {**config, "timeout_seconds": max(10, config["timeout_seconds"] - int(time.monotonic() - began))}
     tools = config.get("peer_tools", True)
     folder = Path(workspace).resolve() if tools and workspace and Path(workspace).is_dir() else None
     # Antigravity is never given a whole drive or home folder to read (see too_wide).

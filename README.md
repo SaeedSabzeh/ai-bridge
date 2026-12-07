@@ -265,7 +265,7 @@ Either Claude or Codex can lead. The lead owns edits and verification, and the c
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `timeout_seconds` | 3600 | Longest one answer may take, in seconds (10 to 14400). A reviewer that is still working is left to finish until then. |
+| `timeout_seconds` | 3600 | Longest one answer may take, in seconds (10 to 14400), counting the sign-in check before it. A reviewer that is still working is left to finish until then. |
 | `peer_tools` | true | Let the peer read files and look things up, read-only. |
 | `web_search` | true | Let Codex and Antigravity search the web. |
 | `codex_model` | `"gpt-6.2-astra"` | Model Codex answers with. `null` uses the Codex CLI's default. |
