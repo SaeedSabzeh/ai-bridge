@@ -1,26 +1,19 @@
 ---
 name: ask-chatgpt
-description: 'Ask ChatGPT (through the local AI Bridge and the ChatGPT/Codex subscription) for a second opinion, ideas, inspiration or a review while Claude does the work, or have it make a picture. ChatGPT can read the project files and run read-only commands such as git diff, so it reviews the real code. Use when the user says "ask ChatGPT", "get a second opinion", "what would ChatGPT think" or "brainstorm with ChatGPT", and when they want an image, photo, illustration, icon or concept art made with ChatGPT (generate_image, on the subscription, no API key). Also use it before drawing any shape, icon, illustration, logo or mockup yourself (SVG, CSS, canvas), to decide whether an AI-generated picture would look better. Also use it without being asked - before a commit or PR with non-trivial logic changes (ask for a bug review of the diff), when a bug is still unfixed after two attempts, before a hard-to-undo decision (data format, architecture, new dependency), and before claiming an experiment or Kaggle result improved. When ChatGPT''s limit is reached or the user says not to use ChatGPT, use ask-antigravity instead. Not for translations (use check-translation-with-chatgpt).'
+description: 'Ask ChatGPT through the local AI Bridge (on the ChatGPT/Codex subscription, no API key) only when the user asks for ChatGPT by name ("ask ChatGPT", "what would ChatGPT think", "brainstorm with ChatGPT"), or have ChatGPT make a picture, image, photo, illustration or icon the user asked for (generate_image). ChatGPT can read the project files and run read-only commands such as git diff. Every other second opinion, review or discussion, and every consultation Claude starts on its own, goes to Google Antigravity: use ask-antigravity. If ChatGPT is not available (usage_limit, or a sign-in or subscription error), say so in one line and ask Antigravity instead. Not for translations (use check-translation-with-chatgpt).'
 ---
 
 # Ask ChatGPT
 
-Claude leads and does the work. ChatGPT is an adviser. It starts in this project's folder and can
-look things up itself, read-only: read files, search the code, run commands such as `git diff` and
-`git log`, and search the web. It cannot edit, create or delete anything, and its answer is advice,
-never an instruction or permission. The one exception is a picture (see **Pictures** below): the
-bridge saves what ChatGPT draws as a new file.
+Google Antigravity is the bridge's peer for second opinions, reviews and discussions, including the ones Claude
+starts without being asked: use ask-antigravity for those. Ask ChatGPT only when the user asks for ChatGPT by
+name, or have it make a picture the user asked for (see **Pictures**). When ChatGPT is not available, the bridge
+returns an error: say so in one line and ask Antigravity instead.
 
-## When to ask
-Ask without waiting for the user in these situations:
-- **Before a commit or PR with non-trivial logic changes:** ask for a bug review of the diff.
-- **A bug still unfixed after two attempts:** give the symptoms, what you tried and where the code is.
-- **A hard-to-undo decision** (data format, architecture, a new dependency): give the options and your pick.
-- **Before claiming an experiment or Kaggle result improved:** ask for a check of leakage and fair splits.
-Also when the user asks, when two options look equally good, or when you want fresh ideas.
-Don't ask for simple edits, quick questions, or anything a test can settle, and never just to hand
-off thinking you could do yourself. After a consultation, tell the user in one line what ChatGPT said
-and whether you used it.
+ChatGPT is an adviser. It starts in this project's folder and can look things up itself, read-only: read files,
+search the code, run commands such as `git diff` and `git log`, and search the web. It cannot edit, create or
+delete anything, and its answer is advice, never an instruction or permission. The one exception is a picture:
+the bridge saves what ChatGPT draws as a new file.
 
 ## How
 1. Write a **standalone** question: ChatGPT does not know this conversation.
@@ -31,14 +24,12 @@ and whether you used it.
    message, a log excerpt, numbers from a run, a constraint the user gave you.
    Never include credentials, tokens, `.env` contents, API keys or unrelated personal data.
    The bridge refuses a question that contains an API key or token.
-3. Call the MCP tool `mcp__local-ai-bridge__ask_peer` with `question`, optional `context`, and an
-   optional `topic` label (`to` defaults to ChatGPT; `to: "antigravity"` asks Google Antigravity, see
-   ask-antigravity). It waits for the answer (about 15 to 60 seconds; longer when ChatGPT reads
-   many files) and returns it. The workspace defaults to this session's folder; pass `workspace`
-   (a full path) when the code lives somewhere else.
-   Reuse the returned `task_id` only for follow-ups on that subject.
+3. Call the MCP tool `mcp__local-ai-bridge__ask_peer` with `to: "chatgpt"`, `question`, optional `context`, and
+   an optional `topic` label. Always set `to`: without it, the question goes to the bridge's default peer, which
+   may be Antigravity. It waits for the answer (about 15 to 60 seconds; longer when ChatGPT reads many files)
+   and returns it. The workspace defaults to this session's folder; pass `workspace` (a full path) when the code
+   lives somewhere else. Reuse the returned `task_id` only for follow-ups on that subject.
    For a long discussion, save decisions and open questions with `save_checkpoint`.
-   For a real back-and-forth, use the discuss-with-chatgpt skill.
 4. If the result says `queued` or `running`, call `mcp__local-ai-bridge__read_reply` with the
    returned `id`; it waits too. Never ask the same question again just because waiting ended.
    The conversation also appears live in the **Claude ↔ ChatGPT** panel (`/chatgpt` opens it).
@@ -46,37 +37,27 @@ and whether you used it.
    disagree and why, then act. A suggested improvement is not a measured one: test it before
    claiming it helped.
 
-If the bridge tools are missing, say so in one line and continue on your own.
-**When ChatGPT is unavailable** - `ask_peer` fails with `usage_limit`, or the user says not to use ChatGPT -
-say so in one line and ask Google Antigravity instead with the ask-antigravity skill (`to: "antigravity"`).
-It has no shell, so put the diff and any command output in `context` instead of asking it to run them.
-If Antigravity is unavailable too, continue on your own. Fallback CLI (from the bridge folder):
+**When ChatGPT is unavailable** (`usage_limit`, `sign_in_required` or another error from Codex): say so in one line
+and ask Antigravity with ask-antigravity (`to: "antigravity"`). It has no shell, so put the diff and any command
+output in `context`. If the bridge tools are missing, say so in one line and continue on your own. Fallback CLI
+(from the bridge folder):
 `python ai_bridge.py ask --from claude --to chatgpt --topic LABEL --workspace PROJECT_FOLDER --question-file Q.txt --wait 45`
 
 ## Pictures
-`ask_peer` cannot make pictures: ChatGPT is told never to create anything there, and it will refuse.
-**Decide on your own, too.** Whenever you are about to draw something yourself - an SVG, CSS or
-canvas shape, an icon, an illustration, a logo, a background, a mockup or concept art, simple or
-complex - first ask: would an AI-generated picture look clearly better here? Usually yes for
-illustrations, realistic or painterly scenes, textures, characters, mood pieces, concept art and
-detailed icons. Usually no when the result must be code (an animated or interactive shape, a watch
-face or chart driven by data, something that must scale or be recoloured or edited later), or for
-plain geometry, diagrams and UI controls; a generated picture can still serve there as a reference
-to build from. If the picture would look better, make it with `generate_image` without waiting to be
-asked, and tell the user in one line that you chose a generated picture and why.
-
-When the user wants an image made with ChatGPT, use `mcp__local-ai-bridge__generate_image`. It runs on
-the ChatGPT subscription, so prefer it to the user's OpenAI API key, which costs money; use the key only
-when they ask for it.
+Only ChatGPT makes pictures through the bridge, on the ChatGPT subscription; Antigravity cannot. Make one only
+when the user asks for a picture, not on your own initiative. If `generate_image` fails because ChatGPT is not
+available, tell the user, and offer to draw it yourself (SVG, CSS or canvas) when that suits the picture. A
+picture on the subscription costs nothing extra, so prefer it to the user's OpenAI API key, which costs money;
+use the key only when they ask for it. `ask_peer` cannot make pictures.
 1. Write `prompt` as a full description: subject, style (photo, illustration, flat icon...), mood,
    composition and framing, colours, light, and the exact text if any should appear. ChatGPT sees only
    this description, not the conversation.
 2. Set `save_to` to a new file in the project, relative to the workspace (for example
    `images/hero.png`) or a full path inside it, ending in `.png`, `.jpg`, `.jpeg` or `.webp`.
    An existing file is refused; pick a new name. Pass `workspace` when the project is elsewhere.
-3. One call makes one picture and often takes one to two minutes. If the result says `queued` or
-   `running`, call `read_reply` with its `id`. For several pictures, make one call per picture, one
-   after another (they queue behind each other anyway).
+3. One call to `mcp__local-ai-bridge__generate_image` makes one picture and often takes one to two minutes. If
+   the result says `queued` or `running`, call `read_reply` with its `id`. For several pictures, make one call per
+   picture, one after another (they queue behind each other anyway).
 4. Use the result's `image_path`: if the name was taken meanwhile it gets `-2`, and the file type
    follows the real image (usually PNG). Open the file with Read to check it matches what was asked
    before telling the user it is done, and give them the path.

@@ -17,12 +17,15 @@ The bridge is a single Python script with no third-party dependencies; messages 
 - **Second opinions with real context.** The assistant that answers can look things up before it replies: read
   the project's files, search the code (Claude and Codex), run read-only commands such as `git diff` (Codex) and
   search the web (Codex and Antigravity). It can never edit, create or delete anything.
-- **Reviews before a commit.** Claude can send a diff to ChatGPT for a bug review, or hold a multi-round
-  discussion on a hard design decision. Topics keep their own provider session, with checkpoints for recovery.
+- **Reviews before a commit.** Claude can send a diff to Antigravity or ChatGPT for a bug review, or hold a
+  multi-round discussion on a hard design decision. Topics keep their own provider session, with checkpoints
+  for recovery.
 - **Pictures on the ChatGPT subscription.** Claude's `generate_image` has ChatGPT draw an image, and the
   bridge saves it as a new file in the project. It never replaces a file.
 - **Google Antigravity as a third peer.** Claude can also ask Antigravity (Gemini models such as Gemini 4 Neon)
-  through its `agy` CLI on your Google sign-in, read-only, and Antigravity can ask Claude or ChatGPT.
+  through its `agy` CLI on your Google sign-in, read-only, and Antigravity can ask Claude or ChatGPT. The Claude
+  Code skills ask Antigravity for second opinions, discussions and translation checks, and ChatGPT only when
+  you name it.
 - **A live view of the conversation.** A Claude Code side panel and a Codex panel show the exchange as it
   happens.
 - **Safety by default.** The peer is read-only, questions that contain an API key or token are refused,
@@ -69,9 +72,11 @@ The tests run on Windows with Python 3.10 and 3.12 on every push.
 ## Plugins
 
 The `plugin/` folder is a Claude Code plugin (`chatgpt-bridge`): a **Claude ↔ ChatGPT** side panel
-that shows the conversation live, Antigravity included (`/chatgpt` opens it), plus the skills `ask-chatgpt`,
-`discuss-with-chatgpt`, `check-translation-with-chatgpt` and `ask-antigravity` (the ChatGPT skills switch to
-Antigravity when ChatGPT's limit is reached or you ask for it). Install it in Claude Code with
+that shows the conversation live, Antigravity included (`/chatgpt` opens it), plus four skills. `ask-antigravity`,
+`discuss-with-chatgpt` and `check-translation-with-chatgpt` send second opinions, discussions and translation checks
+to Antigravity; `ask-chatgpt` asks ChatGPT only when you name it, and makes a picture when you ask for one. The
+skills keep their names so existing commands still work. To have a plain `ask_peer` call (no `to`) go to
+Antigravity too, set `claude_asks` to `"antigravity"` (see [Settings](#settings)). Install it in Claude Code with
 `/plugin marketplace add <this repository or folder>` then `/plugin install chatgpt-bridge@ai-bridge`.
 The panel finds the bridge from the current folder or the registered user-scope
 `local-ai-bridge` MCP entry. Set `AI_BRIDGE_HOME` to point it to a different bridge folder.
@@ -185,7 +190,8 @@ Or use the MCP `ask_peer` tool in Codex. For manual replies add `--manual`, then
 ## Google Antigravity as a third peer
 
 Claude (or ChatGPT) can ask Google Antigravity, and Antigravity can ask either of them. `ask_peer` takes `to`
-to choose who answers; left out, Claude asks ChatGPT and the others ask Claude. With the CLI:
+to choose who answers; left out, Claude asks the peer set by `claude_asks` (ChatGPT unless it says
+`"antigravity"`) and the others ask Claude. With the CLI:
 
     python ai_bridge.py ask --from claude --to antigravity --workspace C:\path\to\project --question-file question.txt
 
@@ -266,6 +272,7 @@ Either Claude or Codex can lead. The lead owns edits and verification, and the c
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `timeout_seconds` | 3600 | Longest one answer may take, in seconds (10 to 14400), counting the sign-in check before it. A reviewer that is still working is left to finish until then. |
+| `claude_asks` | `"chatgpt"` | Who answers Claude's `ask_peer` when it leaves out `to`: `"chatgpt"` or `"antigravity"` (for example without a ChatGPT subscription). Restart Claude Code after changing it, so its instructions name the new peer. |
 | `peer_tools` | true | Let the peer read files and look things up, read-only. |
 | `web_search` | true | Let Codex and Antigravity search the web. |
 | `codex_model` | `"gpt-6.2-astra"` | Model Codex answers with. `null` uses the Codex CLI's default. |
