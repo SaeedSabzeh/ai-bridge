@@ -269,7 +269,7 @@ def init(base=BASE):
         atomic_json(config, {"timeout_seconds": DEFAULT_TIMEOUT, "claude_path": None, "codex_path": None,
                              "peer_tools": True, "web_search": True, "codex_model": "gpt-6.2-astra", "codex_effort": "high",
                              "claude_model": None, "claude_effort": None, "antigravity_path": None,
-                             "antigravity_model": None, "antigravity_effort": None})
+                             "antigravity_model": None, "antigravity_effort": None, "claude_asks": "chatgpt"})
     return read_json(config)
 
 
@@ -287,7 +287,17 @@ def config_for(base):
             raise BridgeError(f"bridge-config.json: {key} must be a model or effort name, or null.")
     if config.get("codex_windows_sandbox") not in (None, "elevated", "unelevated"):
         raise BridgeError('bridge-config.json: codex_windows_sandbox must be "elevated", "unelevated" or null.')
+    if config.get("claude_asks") not in (None, "chatgpt", "antigravity"):
+        raise BridgeError('bridge-config.json: claude_asks must be "chatgpt", "antigravity" or null.')
     return config
+
+
+def default_peer(identity, config=None):
+    """Who ask_peer goes to when the caller leaves out `to`. Claude asks the peer set by claude_asks (ChatGPT
+    unless the config says antigravity, e.g. without a ChatGPT subscription); the others ask Claude."""
+    if identity == "claude" and config and config.get("claude_asks"):
+        return config["claude_asks"]
+    return DEFAULT_PEER.get(identity)
 
 
 def codex_windows_sandbox(config):
@@ -1485,8 +1495,9 @@ def api(base, path, payload=None):
     raise BridgeError("Route not found.", 404)
 
 
-def mcp_tools(identity=None):
-    """The tools offered to `identity`. Only Claude gets generate_image: Codex can make pictures itself."""
+def mcp_tools(identity=None, default=None):
+    """The tools offered to `identity`. Only Claude gets generate_image: Codex can make pictures itself.
+    `default` is who ask_peer goes to without `to` (see default_peer)."""
     def schema(properties, required=()):
         return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
     text = {"type": "string"}
@@ -1503,7 +1514,7 @@ def mcp_tools(identity=None):
     ]
     names = {"claude": "Claude Code", "chatgpt": "ChatGPT through Codex", "antigravity": "Google Antigravity"}
     others = [peer for peer in PEERS if peer != identity]
-    default = DEFAULT_PEER.get(identity)
+    default = default or DEFAULT_PEER.get(identity)
     target = {"type": "string", "enum": others,
               "description": "Who answers: " + ", ".join(f"{peer} ({names[peer]})" for peer in others)
                              + (f". Default: {default}." if default else ".")}
@@ -1576,7 +1587,7 @@ def mcp_call(base, identity, name, args, workspace=None):
     if name == "ask_peer":
         if os.environ.get("AI_BRIDGE_WORKER"):
             raise BridgeError("Review workers cannot recursively request another review.")
-        peer = args.get("to") or DEFAULT_PEER.get(identity)
+        peer = args.get("to") or default_peer(identity, config_for(base))
         item = api(base, "/api/requests", {"sender": identity, "recipient": peer,
                    "id": uuid.uuid4().hex, "question": args["question"],
                    "context": args.get("context", ""), "mode": args.get("mode", "auto"), "task_id": args.get("task_id"),
@@ -1630,9 +1641,15 @@ def serve_mcp(base, identity, conversation_view=False):
                     "Do not recursively delegate. If a reply is not ready, call read_reply with the request ID instead of asking again. "
                     "This connector communicates through local files.")
     workspace = default_workspace()
-    if identity in DEFAULT_PEER:
-        instructions += (f" ask_peer goes to {DEFAULT_PEER[identity]} unless you set to: "
-                         + " or ".join(peer for peer in PEERS if peer not in (identity, DEFAULT_PEER[identity])) + ".")
+    try:
+        default = default_peer(identity, config_for(base))
+    except (BridgeError, OSError, ValueError):  # A broken config fails each call with its own message instead.
+        default = DEFAULT_PEER.get(identity)
+    if default:
+        instructions += (f" ask_peer goes to {default} unless you set to: "
+                         + " or ".join(peer for peer in PEERS if peer not in (identity, default)) + ".")
+    if identity == "claude" and default == "antigravity":
+        instructions += " Set to: chatgpt only when the user asks for ChatGPT by name."
     if identity == "antigravity":
         instructions += (" Set workspace to the full path of the project folder you are working in, so the peer "
                          "reads the right files.")
@@ -1666,7 +1683,7 @@ def serve_mcp(base, identity, conversation_view=False):
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": mcp_tools(identity) + (view.tools() if view else [])}
+                result = {"tools": mcp_tools(identity, default) + (view.tools() if view else [])}
             elif view and method == "resources/list":
                 result = {"resources": [view.resource]}
             elif view and method == "resources/read":
@@ -1779,7 +1796,7 @@ When the user asks for coaching, follow the **Coach each other** workflow in the
 From the bridge folder, run `python ai_bridge.py`.
 Read `README.md` for setup and troubleshooting.
 
-1. Identify yourself: Claude Code uses sender `claude`; ChatGPT/Codex uses `chatgpt`; Google Antigravity uses `antigravity`. Choose the peer with `--to` (MCP: `to`); without it, Claude asks ChatGPT and the others ask Claude.
+1. Identify yourself: Claude Code uses sender `claude`; ChatGPT/Codex uses `chatgpt`; Google Antigravity uses `antigravity`. Choose the peer with `--to` (MCP: `to`); without it, Claude asks the peer set by `claude_asks` in `bridge-config.json` (ChatGPT unless it says `antigravity`) and the others ask Claude.
 2. Run `doctor` if setup is uncertain.
 3. Write a precise standalone question into a local UTF-8 text file. The other session does not know this conversation, but it can look things up itself, read-only: it can read files in the project folder you name, and Codex can also run read-only commands such as `git diff` and search the web. Claude can search the code but has no shell; Antigravity reads files by full path and searches the web, but cannot list folders, search the code or run commands. So name the files to read (or ask Codex to "run git diff") instead of pasting them, put in the context file only what the peer cannot find on disk, and give Claude and Antigravity the diff itself. Exclude credentials and unrelated personal information; the bridge refuses a question that contains an API key or token.
 4. Run `ask --from YOUR_NAME --to PEER --topic LABEL --workspace PROJECT_FOLDER --question-file QUESTION_FILE --context-file CONTEXT_FILE --wait 45`, or use the MCP `ask_peer` tool, which waits for the answer and uses your session's folder as the workspace. Reuse the returned task ID only for follow-ups on the same subject.
@@ -1849,7 +1866,7 @@ def main(argv=None):
     ask = commands.add_parser("ask")
     ask.add_argument("--from", dest="sender", choices=(*PEERS, "user"), required=True)
     ask.add_argument("--to", dest="recipient", choices=PEERS,
-                     help="Who answers. Default: chatgpt when claude asks, otherwise claude")
+                     help="Who answers. Default: claude_asks in bridge-config.json when claude asks (chatgpt unless set), otherwise claude")
     questions = ask.add_mutually_exclusive_group(required=True)
     questions.add_argument("--question")
     questions.add_argument("--question-file", type=Path)
@@ -1887,6 +1904,8 @@ def main(argv=None):
     commands.add_parser("reconcile", help="Check worker liveness and expire overdue requests without launching workers")
     args = parser.parse_args(argv)
     base = args.data_dir.resolve()
+    if args.command == "mcp":  # Before the config is read: a broken config must not stop the server.
+        return serve_mcp(base, args.identity, args.conversation_view)
     config = config_for(base)
     if args.command == "worker":
         mailbox = Mailbox(base, config, external_workers=True)
@@ -1895,8 +1914,6 @@ def main(argv=None):
         mailbox.lock.timeout = WORKER_LOCK_SECONDS
         mailbox.work(args.id)
         return 0
-    if args.command == "mcp":
-        return serve_mcp(base, args.identity, args.conversation_view)
     if args.command == "connect":
         return connect_clients(base, config, *([tuple(dict.fromkeys(args.client))] if args.client else []))
     if args.command == "setup":
@@ -1920,7 +1937,7 @@ def main(argv=None):
     if args.command == "ask":
         if os.environ.get("AI_BRIDGE_WORKER"):
             raise BridgeError("Review workers cannot recursively request another review.")
-        recipient = args.recipient or DEFAULT_PEER.get(args.sender)
+        recipient = args.recipient or default_peer(args.sender, config)
         if not recipient:
             raise BridgeError("Choose who answers with --to: claude, chatgpt or antigravity.")
         question = args.question if args.question is not None else args.question_file.read_text(encoding="utf-8-sig")

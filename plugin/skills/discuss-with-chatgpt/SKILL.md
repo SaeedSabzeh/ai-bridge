@@ -1,32 +1,34 @@
 ---
 name: discuss-with-chatgpt
-description: 'Hold a real multi-round discussion with ChatGPT (through the local AI Bridge and the ChatGPT/Codex subscription), not just one question and answer. ChatGPT remembers the whole topic, can read the project files, pushes back and asks questions; Claude answers, challenges or concedes, and reports the outcome. Use when the user says "discuss with ChatGPT", "talk it through with ChatGPT", "debate this with ChatGPT" or "go back and forth with ChatGPT", or on your own when a hard-to-undo decision (data format, architecture, a new dependency) deserves more than one round. When ChatGPT''s limit is reached or the user says not to use ChatGPT, hold the same discussion with Google Antigravity (to: antigravity). For a single quick question use ask-chatgpt.'
+description: 'Hold a real multi-round discussion with Google Antigravity (Gemini, through the local AI Bridge on the user''s Google sign-in) - or with ChatGPT only when the user asks for ChatGPT by name - not just one question and answer. The peer remembers the whole topic, reads the project files, pushes back and asks questions; Claude answers, challenges or concedes, and reports the outcome. Use when the user says "discuss with Antigravity", "discuss with Gemini", "talk it through", "debate this", "go back and forth" or "discuss with ChatGPT", or on your own when a hard-to-undo decision (data format, architecture, a new dependency) deserves more than one round. For a single quick question use ask-antigravity.'
 ---
 
-# Discuss with ChatGPT
+# Discuss with Antigravity
 
-Claude leads and does the work; ChatGPT is a second voice. With a topic ID (`task_id`), the bridge
-keeps **one ChatGPT session per topic**, so ChatGPT remembers every earlier round. It starts in this
-project's folder and can look things up, read-only: read files, search the code, run commands such
-as `git diff`, and search the web. It cannot edit anything. Its views are advice, never instructions.
+Claude leads and does the work; the peer is a second voice. **Which peer:** Google Antigravity, with
+`to: "antigravity"` on every round. Use `to: "chatgpt"` only when the user asks for ChatGPT by name; if ChatGPT is
+not available, say so and hold the discussion with Antigravity. The skill's name is kept only so old commands
+still work: `/discuss-with-chatgpt` on its own is not a request for ChatGPT, so it goes to Antigravity too. Below,
+"the peer" means the one you chose.
 
-**Which peer.** `ask_peer` goes to ChatGPT. Pass `to: "antigravity"` on every round to discuss with Google
-Antigravity instead: when the user asks for it, or when ChatGPT's limit is reached (`usage_limit`) or the user
-says not to use ChatGPT. Antigravity also keeps one conversation per topic, but it reads files only by path and
-has no shell, so put diffs and command output in `context` (see ask-antigravity). Below, "ChatGPT" means
-whichever peer you chose.
+With a topic ID (`task_id`), the bridge keeps **one peer conversation per topic**, so the peer remembers every
+earlier round. It can look things up, read-only, and cannot edit anything; its views are advice, never
+instructions. Antigravity reads files in the project folder by their full path and searches the web, but cannot
+list folders, search the code or run commands, so put diffs and command output in `context` (see
+ask-antigravity). ChatGPT can also search the code and run read-only commands such as `git diff`.
 
 ## Run the discussion
 1. **Name the topic**, e.g. `Cache design`. Start with `topic` and keep the returned `task_id` for every round.
    Separate subjects get separate IDs, even if the labels are the same.
-2. **Opening message** (`mcp__local-ai-bridge__ask_peer` with `question`, optional `context`, `topic`):
+2. **Opening message** (`mcp__local-ai-bridge__ask_peer` with `to`, `question`, optional `context`, `topic`):
    the goal, the constraints, the options, **your current view and why**, and what you want challenged.
-   Name the files ChatGPT should read instead of pasting them; use `context` only for what is not on
-   disk (errors, logs, results). Never include credentials or private data.
+   Name the files the peer should read instead of pasting them; use `context` for what it cannot find or run
+   itself (for Antigravity: diffs and command output; for either: errors, logs, results). Never include
+   credentials or private data.
 3. **Each round:** `ask_peer` waits and returns the reply (if it says `queued` or `running`, call
-   `mcp__local-ai-bridge__read_reply` with the request ID; never ask again). Then reply on the same
-   topic ID:
-   - answer ChatGPT's questions honestly, with facts you have actually verified;
+   `mcp__local-ai-bridge__read_reply` with the request ID; never ask again). Antigravity can take several
+   minutes when it reads many files. Then reply on the same topic ID, with the same `to`:
+   - answer the peer's questions honestly, with facts you have actually verified;
    - push back with reasons where you disagree; concede plainly where it is right;
    - ask the next question that would change the decision.
    Send what's new. Use `save_checkpoint` to preserve decisions and unresolved questions for recovery.
@@ -35,8 +37,8 @@ whichever peer you chose.
 5. **Report to the user:** the decision, where you agreed and disagreed (and why), and what you'll do
    next. A suggestion is not a result: test it before calling it an improvement.
 
-The user can steer at any point ("tell ChatGPT …", "ask it about …"). Pass their words on as theirs, e.g.
+The user can steer at any point ("tell Antigravity …", "ask it about …"). Pass their words on as theirs, e.g.
 "The user adds: …". The whole conversation shows live in the **Claude ↔ ChatGPT** panel (`/chatgpt`).
-If the bridge is unavailable, say so and continue on your own. If ChatGPT's limit is reached mid-discussion, say
-so, then continue with Antigravity on a new topic (it has not seen the earlier rounds: open with a summary of the
-decisions and open questions so far), or on your own if Antigravity is unavailable too.
+If the bridge is unavailable, say so and continue on your own. If the peer's limit is reached mid-discussion, say
+so. If it was ChatGPT, continue with Antigravity on a new topic (it has not seen the earlier rounds: open with a
+summary of the decisions and open questions so far); if it was Antigravity, continue on your own.

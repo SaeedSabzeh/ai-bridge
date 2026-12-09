@@ -1292,6 +1292,57 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
         with self.assertRaises(b.BridgeError), patch('sys.stderr', new_callable=io.StringIO):
             b.main(['--data-dir', str(self.base), 'ask', '--from', 'user', '--manual', '--question', 'Hi'])
 
+    def test_claude_asks_sets_the_peer_claude_reaches_without_to(self):
+        # Without a ChatGPT subscription, bridge-config.json makes Antigravity the peer Claude asks by default.
+        self.assertEqual(self.config['claude_asks'], 'chatgpt')  # New configs list the setting.
+        self.assertEqual(b.default_peer('claude', {}), 'chatgpt')  # An older config without it keeps ChatGPT.
+        path = self.base / 'bridge-config.json'
+        b.atomic_json(path, {**b.read_json(path), 'claude_asks': 'antigravity'})
+        config = b.config_for(self.base)
+        self.assertEqual([b.default_peer(peer, config) for peer in b.PEERS], ['antigravity', 'claude', 'claude'])
+        item = b.mcp_call(self.base, 'claude', 'ask_peer', {'question': 'Plain', 'wait_seconds': 10})
+        self.assertEqual((item['status'], item['recipient']), ('answered', 'antigravity'), item)
+        item = b.mcp_call(self.base, 'claude', 'ask_peer', {'question': 'Named', 'to': 'chatgpt', 'wait_seconds': 10})
+        self.assertEqual((item['status'], item['recipient']), ('answered', 'chatgpt'), item)
+        item = b.mcp_call(self.base, 'chatgpt', 'ask_peer', {'question': 'From Codex', 'wait_seconds': 10})
+        self.assertEqual(item['recipient'], 'claude', item)
+        with patch('sys.stdout', new_callable=io.StringIO) as out, patch('sys.stderr', new_callable=io.StringIO):
+            b.main(['--data-dir', str(self.base), 'ask', '--from', 'claude', '--manual', '--question', 'Hi', '--full'])
+        self.assertEqual(json.loads(out.getvalue())['recipient'], 'antigravity')
+        # The MCP server names that peer in its instructions and in ask_peer's schema.
+        lines = [json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}}),
+                 json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}})]
+        with patch('sys.stdin', io.StringIO('\n'.join(lines) + '\n')), patch('sys.stdout', new_callable=io.StringIO) as out:
+            b.serve_mcp(self.base, 'claude')
+        hello, listing = [json.loads(line)['result'] for line in out.getvalue().splitlines()]
+        self.assertIn('ask_peer goes to antigravity unless you set to: chatgpt.', hello['instructions'])
+        self.assertIn('Set to: chatgpt only when the user asks for ChatGPT by name.', hello['instructions'])
+        ask = next(tool for tool in listing['tools'] if tool['name'] == 'ask_peer')
+        self.assertIn('Default: antigravity.', ask['inputSchema']['properties']['to']['description'])
+        for bad in ('gemini', 'claude', 1, ''):
+            b.atomic_json(path, {**b.read_json(path), 'claude_asks': bad})
+            with self.subTest(claude_asks=bad), self.assertRaises(b.BridgeError):
+                b.config_for(self.base)
+        # A broken setting, or a config that is not JSON, fails each call with its own message, but the server
+        # still starts (through main, as Claude Code starts it) with the usual default.
+        call = json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
+                           'params': {'name': 'ask_peer', 'arguments': {'question': 'x', 'wait_seconds': 0}}})
+        for broken, message in ((None, 'claude_asks must be'), ('{"timeout_seconds": 60,', '')):
+            if broken is not None:
+                path.write_text(broken, encoding='utf-8')
+            with self.subTest(config=broken or 'bad claude_asks'), \
+                    patch('sys.stdin', io.StringIO('\n'.join([lines[0], lines[1], call]) + '\n')), \
+                    patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(b.main(['--data-dir', str(self.base), 'mcp', '--identity', 'claude']), 0)
+                hello, listing, answer = [json.loads(line)['result'] for line in out.getvalue().splitlines()]
+                self.assertIn('ask_peer goes to chatgpt unless', hello['instructions'])
+                self.assertNotIn('only when the user asks for ChatGPT', hello['instructions'])
+                self.assertTrue(listing['tools'])
+                self.assertTrue(answer['isError'], answer)
+                self.assertIn(message, answer['content'][0]['text'])
+        b.atomic_json(path, {**self.config, 'claude_asks': None})  # null keeps ChatGPT.
+        self.assertEqual(b.default_peer('claude', b.config_for(self.base)), 'chatgpt')
+
     def test_image_request_rules(self):
         project, runs = self.image_setup()
         (project / 'taken.png').write_bytes(b'x')
