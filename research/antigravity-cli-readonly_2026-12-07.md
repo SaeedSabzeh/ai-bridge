@@ -287,3 +287,22 @@ each claim about agy was probed here, and each code fix has a test.
   unreadable entry no longer stops the scan of its folder, a folder that is not opened is not scanned, and the
   stderr match ignores case. Not done: an end-to-end test of a finished answer while progress notes time out.
 - **Round 4** (request `dfcc8c50...`), on the round-3 fixes only: no bugs found, nothing to change.
+- **Round 5** (request `9c494505...`, after the merge), on commit 018cb91, which gives the sign-in check the
+  turn's deadline. That commit was merged without a review; this round makes up for it. Each point was checked
+  against the code; none is fixed yet:
+  - A sign-in check that hangs now holds the provider's turn lock for up to `timeout_seconds` (1800 s here,
+    3600 by default) instead of 15 or 30 s, and a running request cannot be cancelled (`Mailbox.cancel` refuses
+    it). It suggests capping the check at 2 to 3 minutes. Whether these checks ever hang is untested; the user
+    asked for 1800 s after a check that was slow, not hung.
+  - The "Raise timeout_seconds" advice is checked against the deadline left after the sign-in check. So with
+    `timeout_seconds` at its maximum (14400), a timed-out turn still advises raising it.
+  - `image_reply` still gives the sign-in check a fixed 15 s and does not count it toward the deadline. This is
+    older behaviour, not a regression.
+  - The test would still pass without the line that subtracts the check's time: `auth_status` is mocked and
+    returns at once, so nothing is subtracted.
+  - Checked and fine: the deadline arithmetic stays inside `Mailbox.get`'s expiry (`timeout_seconds` + 390 s),
+    and nothing depends on the old `timeout` code or message.
+
+  While this question waited, 32 `reconcile` processes were running at once, and the first `ask` failed with
+  "Another bridge operation is busy" after the question was stored. This is the known pile-up from the panel's
+  2.5-second reconcile loop (commit eb8f744), which is still open.
