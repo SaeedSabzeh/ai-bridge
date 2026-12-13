@@ -1,6 +1,6 @@
 ---
 name: ask-antigravity
-description: 'Ask Google Antigravity (Gemini models such as Gemini 4 Neon, through the local AI Bridge on the user''s Google sign-in, no API key) for a second opinion, a bug review of a diff, ideas or a check of a result while Claude does the work. Antigravity is the bridge''s peer for every consultation; ChatGPT is asked only when the user names it (ask-chatgpt). Antigravity reads project files by their full path and searches the web, read-only, but cannot list folders, search the code or run commands, so Claude puts diffs and command output in the question. Use when the user says "get a second opinion", "ask Antigravity", "ask Gemini", "what would Gemini think" or "get Google''s opinion", and without being asked: a bug review of the diff before a commit or PR with non-trivial logic changes, a bug still unfixed after two attempts, a hard-to-undo decision (data format, architecture, a new dependency), and before claiming an experiment or Kaggle result improved. For several rounds use discuss-with-chatgpt and for translations check-translation-with-chatgpt; both go to Antigravity too. Not for pictures.'
+description: 'Ask Google Antigravity (Gemini models such as Gemini 4 Neon, through the local AI Bridge on the user''s Google sign-in, no API key) for a second opinion, a bug review of a diff, ideas or a check of a result while Claude does the work. Antigravity is the bridge''s peer for every consultation; ChatGPT is asked only when the user names it (ask-chatgpt). Antigravity reads project files by their full path and searches the web, read-only, but cannot list folders, search the code or run commands, so Claude puts diffs and command output in the question. Use when the user says "get a second opinion", "ask Antigravity", "ask Gemini", "what would Gemini think" or "get Google''s opinion", and without being asked: a bug review of the diff before a commit or PR with non-trivial logic changes, a bug still unfixed after two attempts, a hard-to-undo decision (data format, architecture, a new dependency), and before claiming an experiment or Kaggle result improved. For several rounds use discuss-with-chatgpt and for translations check-translation-with-chatgpt; both go to Antigravity too. For pictures use make-picture.'
 ---
 
 # Ask Antigravity
@@ -76,8 +76,7 @@ the question is already stored, so wait for it with `get` instead of asking agai
 If the bridge tools are missing, say so in one line and continue on your own.
 
 ## Pictures and translations
-Antigravity cannot make pictures through the bridge. Only ChatGPT can (`generate_image`, see ask-chatgpt), and only
-when the user asks for a picture. For a translation check, follow check-translation-with-chatgpt, which goes to
+For a picture, follow make-picture: Antigravity makes it through `generate_image`, not `ask_peer`. For a translation check, follow check-translation-with-chatgpt, which goes to
 Antigravity.
 
 ## When Antigravity asks Claude

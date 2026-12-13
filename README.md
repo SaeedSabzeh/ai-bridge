@@ -20,12 +20,12 @@ The bridge is a single Python script with no third-party dependencies; messages 
 - **Reviews before a commit.** Claude can send a diff to Antigravity or ChatGPT for a bug review, or hold a
   multi-round discussion on a hard design decision. Topics keep their own provider session, with checkpoints
   for recovery.
-- **Pictures on the ChatGPT subscription.** Claude's `generate_image` has ChatGPT draw an image, and the
-  bridge saves it as a new file in the project. It never replaces a file.
+- **Pictures without an API key.** Claude's `generate_image` has Antigravity or ChatGPT draw an image on your own
+  sign-in, and the bridge saves it as a new file in the project. It never replaces a file.
 - **Google Antigravity as a third peer.** Claude can also ask Antigravity (Gemini models such as Gemini 4 Neon)
   through its `agy` CLI on your Google sign-in, read-only, and Antigravity can ask Claude or ChatGPT. The Claude
-  Code skills ask Antigravity for second opinions, discussions and translation checks, and ChatGPT only when
-  you name it.
+  Code skills ask Antigravity for second opinions, discussions, translation checks and pictures, and ChatGPT
+  only when you name it.
 - **A live view of the conversation.** A Claude Code side panel and a Codex panel show the exchange as it
   happens.
 - **Safety by default.** The peer is read-only, questions that contain an API key or token are refused,
@@ -72,11 +72,11 @@ The tests run on Windows with Python 3.10 and 3.12 on every push.
 ## Plugins
 
 The `plugin/` folder is a Claude Code plugin (`chatgpt-bridge`): a **Claude ↔ ChatGPT** side panel
-that shows the conversation live, Antigravity included (`/chatgpt` opens it), plus four skills. `ask-antigravity`,
-`discuss-with-chatgpt` and `check-translation-with-chatgpt` send second opinions, discussions and translation checks
-to Antigravity; `ask-chatgpt` asks ChatGPT only when you name it, and makes a picture when you ask for one. The
-skills keep their names so existing commands still work. To have a plain `ask_peer` call (no `to`) go to
-Antigravity too, set `claude_asks` to `"antigravity"` (see [Settings](#settings)). Install it in Claude Code with
+that shows the conversation live, Antigravity included (`/chatgpt` opens it), plus five skills. `ask-antigravity`,
+`discuss-with-chatgpt`, `check-translation-with-chatgpt` and `make-picture` send second opinions, discussions,
+translation checks and pictures to Antigravity; `ask-chatgpt` asks ChatGPT only when you name it. The older
+skills keep their names so existing commands still work. To have plain `ask_peer` and `generate_image`
+calls (no `to`) go to Antigravity too, set `claude_asks` to `"antigravity"` (see [Settings](#settings)). Install it in Claude Code with
 `/plugin marketplace add <this repository or folder>` then `/plugin install chatgpt-bridge@ai-bridge`.
 The panel finds the bridge from the current folder or the registered user-scope
 `local-ai-bridge` MCP entry. Set `AI_BRIDGE_HOME` to point it to a different bridge folder.
@@ -161,24 +161,33 @@ A confirmed lost provider session can restart using the checkpoint and up to
 six recent answered exchanges from that topic. The local browser view shows
 session continuity and lets you open the full context and diagnostics.
 
-## Claude asks ChatGPT for a picture
+## Claude asks for a picture
 
 `ask_peer` cannot make pictures, because the peer is told never to create anything. Use `generate_image`
 instead: give it a description (`prompt`) and the file to create (`save_to`), relative to the workspace
 or a full path inside it, ending in `.png`, `.jpg`, `.jpeg` or `.webp`. With the CLI:
 
-    python ai_bridge.py image --workspace C:\path\to\project --save-to images\hero.png --prompt-file prompt.txt
+    python ai_bridge.py image --to antigravity --workspace C:\path\to\project --save-to images\hero.jpg --prompt-file prompt.txt
 
-- **How it works:** the bridge starts a separate one-off Codex session with the shell off and image generation
-  on. ChatGPT makes one picture with its image tool, which saves it under `%USERPROFILE%\.codex\generated_images`.
-  The bridge then copies that file into your project. It uses your ChatGPT subscription's image allowance, not an API key.
+- **Who makes it:** `to` (CLI: `--to`) is `antigravity` or `chatgpt`. Without it, the peer set by `claude_asks`
+  makes the picture (see [Settings](#settings)), ChatGPT unless you changed it.
+- **Antigravity:** the bridge runs `agy` with a separate agent, `bridge-painter`, whose only working tool makes
+  pictures. The rules against writing, commands, MCP, web pages and file reads stay on. agy saves the picture in the
+  bridge's own profile folder and the bridge copies it into your project. Say the shape in the description
+  (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16` or `16:9`). One limit: agy's file rules do not cover its picture tool's
+  reference-image option (agy 1.5.30 opened a picture named there although every read was denied), so the agent is
+  told never to use it. It obeyed in three tests out of three, but that is an instruction, not a lock.
+- **ChatGPT:** the bridge starts a separate one-off Codex session with the shell off and image generation on. Its
+  image tool saves the picture under `%USERPROFILE%\.codex\generated_images` and the bridge copies it.
+- Both use the allowance of your own sign-in, not an API key. Antigravity's picture allowance is separate from its
+  allowance for questions, and small: it ran out after about seven pictures on 13 Dec 2026. The error says when it resets.
 - **Never replaces a file:** an existing `save_to` is refused. If the name is taken by the time the picture is
-  ready, `-2`, `-3` is added. The file type follows the real image, so `hero.jpg` becomes `hero.png` when ChatGPT
-  makes a PNG. The result's `image_path` is the file that was written.
+  ready, `-2`, `-3` is added. The file type follows the real image, so `hero.png` becomes `hero.jpg` when the
+  picture is a JPEG (Antigravity) and `hero.jpg` becomes `hero.png` when it is a PNG (ChatGPT). The result's `image_path` is the file that was written.
 - **Only into the workspace:** `save_to` must be inside the workspace folder (by default the folder the Claude
-  session runs in). Only Claude can request a picture; Codex can make pictures itself.
+  session runs in). Only Claude can request a picture; Codex and Antigravity can make pictures themselves.
 - A picture often takes one to two minutes. If the result says `queued` or `running`, call `read_reply` (or `get`).
-  If ChatGPT makes no picture, the request fails with `no_image` and its reason.
+  If no picture is made, the request fails with `no_image` and its reason.
 
 ## ChatGPT asks Claude
 
@@ -253,7 +262,7 @@ This adds a `local-ai-bridge` entry to `%USERPROFILE%\.gemini\config\mcp_config.
 and never overwrites an existing `local-ai-bridge`. Then reload the MCP servers in Antigravity (agent panel menu →
 MCP Servers → Manage MCP Servers) or restart it. Antigravity may start the bridge outside your project, so tell
 its agent to pass `workspace` (the full path of the project folder); otherwise the peer has no files to read.
-Only Claude can ask for a picture (`generate_image` goes to ChatGPT).
+Only Claude can ask for a picture (`generate_image`).
 
 ## Coach each other
 
@@ -272,7 +281,7 @@ Either Claude or Codex can lead. The lead owns edits and verification, and the c
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `timeout_seconds` | 3600 | Longest one answer may take, in seconds (10 to 14400), counting the sign-in check before it. A reviewer that is still working is left to finish until then. |
-| `claude_asks` | `"chatgpt"` | Who answers Claude's `ask_peer` when it leaves out `to`: `"chatgpt"` or `"antigravity"` (for example without a ChatGPT subscription). Restart Claude Code after changing it, so its instructions name the new peer. |
+| `claude_asks` | `"chatgpt"` | Who answers Claude's `ask_peer`, and makes its `generate_image` pictures, when it leaves out `to`: `"chatgpt"` or `"antigravity"` (for example without a ChatGPT subscription). Restart Claude Code after changing it, so its instructions name the new peer. |
 | `peer_tools` | true | Let the peer read files and look things up, read-only. |
 | `web_search` | true | Let Codex and Antigravity search the web. |
 | `codex_model` | `"gpt-6.2-astra"` | Model Codex answers with. `null` uses the Codex CLI's default. |
