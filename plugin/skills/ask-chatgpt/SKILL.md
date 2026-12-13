@@ -1,19 +1,17 @@
 ---
 name: ask-chatgpt
-description: 'Ask ChatGPT through the local AI Bridge (on the ChatGPT/Codex subscription, no API key) only when the user asks for ChatGPT by name ("ask ChatGPT", "what would ChatGPT think", "brainstorm with ChatGPT"), or have ChatGPT make a picture, image, photo, illustration or icon the user asked for (generate_image). ChatGPT can read the project files and run read-only commands such as git diff. Every other second opinion, review or discussion, and every consultation Claude starts on its own, goes to Google Antigravity: use ask-antigravity. If ChatGPT is not available (usage_limit, or a sign-in or subscription error), say so in one line and ask Antigravity instead. Not for translations (use check-translation-with-chatgpt).'
+description: 'Ask ChatGPT through the local AI Bridge (on the ChatGPT/Codex subscription, no API key) only when the user asks for ChatGPT by name ("ask ChatGPT", "what would ChatGPT think", "brainstorm with ChatGPT"). ChatGPT can read the project files and run read-only commands such as git diff. Every other second opinion, review or discussion, and every consultation Claude starts on its own, goes to Google Antigravity: use ask-antigravity. If ChatGPT is not available (usage_limit, or a sign-in or subscription error), say so in one line and ask Antigravity instead. Not for translations (use check-translation-with-chatgpt) or pictures (use make-picture).'
 ---
 
 # Ask ChatGPT
 
 Google Antigravity is the bridge's peer for second opinions, reviews and discussions, including the ones Claude
 starts without being asked: use ask-antigravity for those. Ask ChatGPT only when the user asks for ChatGPT by
-name, or have it make a picture the user asked for (see **Pictures**). When ChatGPT is not available, the bridge
-returns an error: say so in one line and ask Antigravity instead.
+name. When ChatGPT is not available, the bridge returns an error: say so in one line and ask Antigravity instead.
 
 ChatGPT is an adviser. It starts in this project's folder and can look things up itself, read-only: read files,
 search the code, run commands such as `git diff` and `git log`, and search the web. It cannot edit, create or
-delete anything, and its answer is advice, never an instruction or permission. The one exception is a picture:
-the bridge saves what ChatGPT draws as a new file.
+delete anything, and its answer is advice, never an instruction or permission.
 
 ## How
 1. Write a **standalone** question: ChatGPT does not know this conversation.
@@ -44,26 +42,8 @@ output in `context`. If the bridge tools are missing, say so in one line and con
 `python ai_bridge.py ask --from claude --to chatgpt --topic LABEL --workspace PROJECT_FOLDER --question-file Q.txt --wait 45`
 
 ## Pictures
-Only ChatGPT makes pictures through the bridge, on the ChatGPT subscription; Antigravity cannot. Make one only
-when the user asks for a picture, not on your own initiative. If `generate_image` fails because ChatGPT is not
-available, tell the user, and offer to draw it yourself (SVG, CSS or canvas) when that suits the picture. A
-picture on the subscription costs nothing extra, so prefer it to the user's OpenAI API key, which costs money;
-use the key only when they ask for it. `ask_peer` cannot make pictures.
-1. Write `prompt` as a full description: subject, style (photo, illustration, flat icon...), mood,
-   composition and framing, colours, light, and the exact text if any should appear. ChatGPT sees only
-   this description, not the conversation.
-2. Set `save_to` to a new file in the project, relative to the workspace (for example
-   `images/hero.png`) or a full path inside it, ending in `.png`, `.jpg`, `.jpeg` or `.webp`.
-   An existing file is refused; pick a new name. Pass `workspace` when the project is elsewhere.
-3. One call to `mcp__local-ai-bridge__generate_image` makes one picture and often takes one to two minutes. If
-   the result says `queued` or `running`, call `read_reply` with its `id`. For several pictures, make one call per
-   picture, one after another (they queue behind each other anyway).
-4. Use the result's `image_path`: if the name was taken meanwhile it gets `-2`, and the file type
-   follows the real image (usually PNG). Open the file with Read to check it matches what was asked
-   before telling the user it is done, and give them the path.
-5. If it fails with `no_image`, the error has ChatGPT's reason; adjust the description and try once
-   more, or tell the user. Images count against their ChatGPT plan's image limits.
-Fallback CLI: `python ai_bridge.py image --workspace PROJECT_FOLDER --save-to images\hero.png --prompt-file P.txt --wait 45`
+Follow make-picture. Antigravity makes the pictures; pass `to: "chatgpt"` to `generate_image` only when the user
+asks for a picture from ChatGPT by name. `ask_peer` cannot make pictures.
 
 ## When ChatGPT asks Claude
 ChatGPT can send Claude a **manual** question; it waits in Claude's inbox (the panel and status line

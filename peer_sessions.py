@@ -39,7 +39,8 @@ CLAUDE_DENY = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.
 # Antigravity (agy): the prompt arrives on stdin as one stream-json message and the reply is a stream of
 # JSON events. What agy may do is set by the bridge's own agy profile (the read-only bridge-adviser agent
 # and deny rules, see ai_bridge.agy_env), because agy has no read-only flag. Slash commands stay text.
-AGY_STREAM = ["--agent", "bridge-adviser", "--input-format", "stream-json", "--output-format", "stream-json",
+# An image request uses the bridge-painter agent instead, whose only tool makes pictures.
+AGY_STREAM = ["--input-format", "stream-json", "--output-format", "stream-json",
               "--disable-slash-commands"]
 CLAUDE_TOOLS = ["--tools", CLAUDE_READ_TOOLS, "--allowedTools", CLAUDE_READ_TOOLS, "--settings",
                 json.dumps({"disableAllHooks": True, "permissions": {"deny": CLAUDE_DENY}}), "--max-turns", "40"]
@@ -53,7 +54,8 @@ def command_args(peer, session=None, keep=True, *, tools=False, model=None, effo
     tools=True lets the peer look things up without changing anything: Codex gets its shell inside
     the read-only sandbox (plus web search when asked), Claude gets its file-reading tools.
     On Windows, Codex rejects every command unless told which sandbox to use (`windows_sandbox`).
-    images=True (Codex only) turns its image tool on for an image request; otherwise it is turned off.
+    images=True is for an image request: Codex gets its image tool (otherwise turned off), Antigravity runs the
+    agent that has one.
     """
     if session is not None and not SESSION_RE.match(session):
         raise ValueError("Invalid session ID.")
@@ -89,7 +91,7 @@ def command_args(peer, session=None, keep=True, *, tools=False, model=None, effo
         return args if keep else [*args, "--no-session-persistence"]
     if peer == "antigravity":
         # agy keeps every conversation; it has no option for a one-off run.
-        args = list(AGY_STREAM)
+        args = ["--agent", "bridge-painter" if images else "bridge-adviser", *AGY_STREAM]
         if model:
             args += ["--model", model]
         if effort:

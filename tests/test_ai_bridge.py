@@ -852,6 +852,114 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
             b.api(self.base, '/api/requests', {key: record[key] for key in ('id', 'sender', 'recipient', 'question', 'workspace')})
         self.assertEqual(len(runs), 1)
 
+    # Antigravity's pictures: agy is replaced by a fake run that leaves one where the real agy 1.5.30 does, in its
+    # profile's brain folder under the conversation's ID, next to another conversation's picture.
+    def agy_image_setup(self, make_image=True, sign_in=0, stderr='', **stream):
+        project = self.base / 'project'
+        project.mkdir(exist_ok=True)
+        brain = b.agy_home(self.base) / '.gemini/antigravity-cli/brain'
+        for session, name in ((AGY_SESSION, 'bike_2.jpg'), ('11111111-1111-4222-8333-944455556666', 'other.jpg')):
+            (brain / session).mkdir(parents=True)
+            if make_image or name == 'other.jpg':
+                (brain / session / name).write_bytes(b'\xff\xd8 ' + name.encode())
+        runs, clock = [], [0]
+
+        def check(command, cwd, timeout, prompt=None, env=None):
+            if 'usage' in command:
+                clock[0] += sign_in
+                return 0, '{"status": "SUCCESS"}', ''
+            settings = b.read_json(b.agy_home(self.base) / '.gemini/antigravity-cli/settings.json')
+            runs.append(dict(command=command, cwd=cwd, timeout=timeout, prompt=prompt, env=env, settings=settings))
+            return 0, agy_stream(**{'response': 'A red bike.', 'agent': 'bridge-painter', 'cwd': str(cwd), **stream}), stderr
+
+        for item in (patch.object(b, 'executable_for', return_value=['agy']), patch.object(b, 'run_process', side_effect=check),
+                     patch.object(b.time, 'monotonic', side_effect=lambda real=time.monotonic: real() + clock[0])):
+            item.start()
+            self.addCleanup(item.stop)
+        return project.resolve(), runs
+
+    def test_antigravity_makes_a_picture_with_only_its_image_tool(self):
+        project, runs = self.agy_image_setup(sign_in=100)
+        item = b.mcp_call(self.base, 'claude', 'generate_image',
+                          {'prompt': 'A red bike, 16:9', 'save_to': 'art/bike.png', 'to': 'antigravity', 'wait_seconds': 10},
+                          str(project))
+        self.assertEqual((item['status'], item['recipient']), ('answered', 'antigravity'), item)
+        saved = project / 'art' / 'bike.jpg'  # agy makes JPEG, so the name follows.
+        self.assertEqual(Path(item['image_path']), saved)
+        self.assertEqual(saved.read_bytes(), b'\xff\xd8 bike_2.jpg')  # This conversation's picture, not the other one's.
+        self.assertIn('A red bike.', item['answer'])
+        run, = runs
+        self.assertEqual(run['command'][run['command'].index('--agent') + 1], 'bridge-painter')
+        self.assertTrue(json.loads(run['prompt'])['message']['content'].endswith('DESCRIPTION:\nA red bike, 16:9'))
+        self.assertLessEqual(run['timeout'], self.config['timeout_seconds'] - 99)  # The sign-in check counts too.
+        self.assertTrue(b.same_folder(run['cwd'], b.agy_workdir(self.base)))
+        self.assertTrue(b.same_folder(run['env']['HOME'], b.agy_home(self.base)))
+        agent = (b.agy_home(self.base) / '.gemini/config/agents/bridge-painter.md').read_text(encoding='utf-8')
+        self.assertIn('tools: [generate_image]\n', agent)
+        self.assertIn('never pass image files', agent)
+        # The next question's profile has no agent that makes pictures, and the other way round.
+        agents = lambda: sorted(path.name for path in (b.agy_home(self.base) / '.gemini/config/agents').iterdir())
+        self.assertEqual(agents(), ['bridge-painter.md'])
+        b.agy_env(self.base, self.config)
+        self.assertEqual(agents(), ['bridge-adviser.md'])
+        rules = run['settings']['permissions']
+        self.assertEqual(rules['allow'], [])
+        for rule in ('write_file(*)', 'command(*)', 'mcp(*)', 'read_file(*)', 'read_url(*)'):
+            self.assertIn(rule, rules['deny'])
+
+    def test_a_picture_without_a_caption_is_still_saved(self):
+        project, _ = self.agy_image_setup(response='', stderr='headless mode cannot prompt')
+        item = b.mcp_call(self.base, 'claude', 'generate_image',
+                          {'prompt': 'x', 'save_to': 'a.jpg', 'to': 'antigravity', 'wait_seconds': 10}, str(project))
+        self.assertEqual((item['status'], Path(item['image_path'])), ('answered', project / 'a.jpg'), item)
+
+    def test_the_peer_claude_asks_makes_the_pictures(self):
+        project, _ = self.agy_image_setup()
+        tool = lambda default=None: next(t for t in b.mcp_tools('claude', default) if t['name'] == 'generate_image')
+        self.assertIn('Default: chatgpt.', tool()['inputSchema']['properties']['to']['description'])
+        self.assertIn('Default: antigravity.', tool('antigravity')['inputSchema']['properties']['to']['description'])
+        with self.assertRaises(b.BridgeError):
+            b.mcp_call(self.base, 'claude', 'generate_image', {'prompt': 'x', 'save_to': 'a.png', 'to': 'claude'}, str(project))
+        b.atomic_json(self.base / 'bridge-config.json', {**self.config, 'claude_asks': 'antigravity'})
+        item = b.mcp_call(self.base, 'claude', 'generate_image', {'prompt': 'x', 'save_to': 'a.jpg', 'wait_seconds': 10}, str(project))
+        self.assertEqual((item['status'], item['recipient']), ('answered', 'antigravity'), item)
+        with patch('sys.stdout', new_callable=io.StringIO) as out, patch('sys.stderr', new_callable=io.StringIO):
+            b.main(['--data-dir', str(self.base), 'image', '--prompt', 'x', '--save-to', 'b.jpg', '--workspace', str(project)])
+        item = json.loads(out.getvalue())
+        self.assertEqual((item['status'], item['recipient']), ('answered', 'antigravity'), item)
+        with patch.object(b, 'image_reply', side_effect=b.ReviewError('stop', 'stopped')) as reply, \
+                patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
+            b.main(['--data-dir', str(self.base), 'image', '--to', 'chatgpt', '--prompt', 'x', '--save-to', 'c.jpg',
+                    '--workspace', str(project)])
+        self.assertEqual(reply.call_args.args[0], 'chatgpt')
+
+    def test_antigravity_picture_failures_say_why(self):
+        tool_failed = lambda text: [{'step_index': 2, 'state': 'DONE', 'tool_name': 'generate_image',
+                                     'tool_info': {'name': 'generate_image', 'error': text}}]
+        cases = ((dict(response='I cannot draw that.', make_image=False), 'no_image', 'I cannot draw that.'),
+                 (dict(steps=tool_failed({'message': 'RESOURCE_EXHAUSTED: image quota'}), make_image=False), 'usage_limit', 'usage limit'),
+                 # agy 1.5.30's own words when the picture allowance ran out (13 Dec 2026).
+                 (dict(steps=tool_failed('image generation quota exceeded, try again later: transport error '
+                                         '(ResourceExhausted, HTTP 429): You have exhausted your capacity on this model. '
+                                         'Your quota will reset after 4h34m14s.: RESOURCE_EXHAUSTED (code 429): You have '
+                                         'exhausted your capacity on this model. Your quota will reset after 4h34m14s.'),
+                       make_image=False), 'usage_limit', 'reached its image limit. Try again in 4h34m14s.'),
+                 (dict(steps=tool_failed({'code': 'RESOURCE_EXHAUSTED'}), make_image=False), 'usage_limit', 'usage limit'),
+                 (dict(steps=tool_failed('503 Service Unavailable'), make_image=False), 'provider_unavailable', 'unavailable'),
+                 (dict(steps=tool_failed('Blocked by the safety filter'), make_image=False), 'no_image', 'did not make'),
+                 (dict(response='', stderr='headless mode cannot prompt', make_image=False), 'no_image', 'did not make'),
+                 (dict(agent='bridge-adviser'), 'unsafe_run', 'discarded'),
+                 (dict(session='../../outside', make_image=False), 'no_image', 'did not make an image'))
+        for number, (setup, code, text) in enumerate(cases):
+            with self.subTest(code=code, case=number):
+                shutil.rmtree(b.agy_home(self.base), ignore_errors=True)
+                project, _ = self.agy_image_setup(**setup)
+                item = b.mcp_call(self.base, 'claude', 'generate_image', {'prompt': 'x', 'save_to': f'{number}.jpg',
+                                  'to': 'antigravity', 'wait_seconds': 10}, str(project))
+                self.assertEqual((item['status'], item.get('error_code')), ('failed', code), item)
+                self.assertIn(text, item['error'])
+                self.assertEqual(list(project.iterdir()), [])
+
     def test_image_never_replaces_a_file_and_takes_the_real_file_type(self):
         project, _ = self.image_setup(caption='')
         (project / 'pic.png').write_bytes(b'keep me')
@@ -1357,7 +1465,8 @@ bridge.Mailbox(base, bridge.config_for(base), runner=bridge.cli_reply, external_
         with self.assertRaises(b.BridgeError):
             b.mcp_call(self.base, 'claude', 'generate_image', {'prompt': 'x', 'save_to': 'a.png'}, None)
         image = dict(sender='claude', recipient='chatgpt', kind='image', question='x', save_to='a.png', workspace=str(project))
-        for change in ({'mode': 'manual'}, {'context': 'extra'}, {'task_id': 'topic'}, {'sender': 'user'}, {'kind': 'video'}):
+        for change in ({'mode': 'manual'}, {'context': 'extra'}, {'task_id': 'topic'}, {'sender': 'user'}, {'kind': 'video'},
+                       {'recipient': 'claude'}):
             with self.subTest(change=change), self.assertRaises(b.BridgeError):
                 b.api(self.base, '/api/requests', {**image, **change})
         with patch.dict(os.environ, {'AI_BRIDGE_WORKER': '1'}), self.assertRaises(b.BridgeError):
